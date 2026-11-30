@@ -26,7 +26,7 @@ import { BeyonixLogoLink } from "@/components/beyonix-logo-link"
 import { ArgentinaPhoneInput } from "@/components/phone/argentina-phone-input"
 import { PasswordRequirements } from "@/components/password-requirements"
 import { GeographicSelect } from "@/components/checkout/geographic-select"
-import { useAuth } from "@/context/auth-context"
+import { useAuth, type RegisterResult } from "@/context/auth-context"
 import { useBackNavigation } from "@/hooks/use-back-navigation"
 import { useTerritorialSelector } from "@/hooks/use-territorial-selector"
 import {
@@ -38,12 +38,110 @@ import { buildLoginHref, getSafeRedirect } from "@/lib/auth/safe-redirect"
 import { supabase } from "@/lib/supabase/client"
 import {
   FIELD_LIMITS,
-  onlyDigits,
-  validateNamePart,
-  validatePassword,
-  validateRegisterPayload,
+  REGISTER_FIELD_LABELS,
+  REGISTER_FIELD_ORDER,
+  getFirstFieldError,
+  normalizeArgentinePostalCode,
+  normalizeDni,
+  validateRegisterFields,
+  type RegisterField,
+  type RegisterFormValues,
 } from "@/lib/validation/account-fields"
+import {
+  USERNAME_EXAMPLE,
+  USERNAME_MAX_LENGTH,
+  USERNAME_MIN_LENGTH,
+  getUsernameCharacterError,
+} from "@/lib/validation/content-filter"
 import { formatDeliveryAddress } from "@/lib/delivery-address"
+
+// id del elemento enfocable de cada campo del registro (input, textarea o
+// el botón del selector territorial).
+const REGISTER_FIELD_INPUT_IDS: Record<RegisterField, string> = {
+  username: "register-username",
+  password: "password",
+  confirmPassword: "confirm-password",
+  firstName: "first-name",
+  lastName: "last-name",
+  dni: "dni",
+  email: "email",
+  phone: "phone",
+  street: "street",
+  streetNumber: "street-number",
+  floor: "floor",
+  apartment: "apartment",
+  province: "provincia",
+  locality: "localidad",
+  postalCode: "cpDestino",
+  references: "references",
+}
+
+function getFieldErrorId(inputId: string) {
+  return `${inputId}-error`
+}
+
+/**
+ * Lleva al cliente hasta el campo con error: lo centra en pantalla (el header
+ * de /login no es fijo, y centrar deja margen sobre el teclado del celular) y
+ * lo enfoca. Se espera un frame para que los mensajes ya estén renderizados.
+ */
+function focusRegisterField(field: RegisterField) {
+  window.requestAnimationFrame(() => {
+    const element = document.getElementById(REGISTER_FIELD_INPUT_IDS[field])
+    if (!element) return
+
+    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+    element.scrollIntoView({ block: "center", behavior: reduceMotion ? "auto" : "smooth" })
+
+    if (!(element instanceof HTMLButtonElement && element.disabled)) {
+      element.focus({ preventScroll: true })
+    }
+  })
+}
+
+function FieldMessages({
+  inputId,
+  hint,
+  error,
+}: {
+  inputId: string
+  hint?: string
+  error?: string
+}) {
+  return (
+    <>
+      {hint && (
+        <p id={`${inputId}-hint`} className="mt-1 text-[11px] leading-4 text-white/48">
+          {hint}
+        </p>
+      )}
+      {error && (
+        <p
+          id={getFieldErrorId(inputId)}
+          className="mt-1 text-[11px] font-semibold leading-4 text-[var(--account-danger-text)]"
+        >
+          {error}
+        </p>
+      )}
+    </>
+  )
+}
+
+function describedBy(inputId: string, hint?: string, error?: string) {
+  return (
+    [hint ? `${inputId}-hint` : "", error ? getFieldErrorId(inputId) : ""]
+      .filter(Boolean)
+      .join(" ") || undefined
+  )
+}
+
+// Sin `border-white/*` en estado de error: en tema claro esa clase recibe un
+// borde forzado (globals.css, .login-light-scope) que taparía el resaltado.
+function loginInputStateClassName(error?: string) {
+  return error
+    ? "border-[var(--account-danger-text)] focus:border-[var(--account-danger-text)] focus:ring-2 focus:ring-[var(--account-danger-border)]"
+    : "border-white/10 hover:border-beyonix-blue-light/45 focus:border-beyonix-sky/70 focus:ring-2 focus:ring-beyonix-blue-light/24"
+}
 
 // Cooldown del botón "Reenviar correo de confirmación": el mínimo real de
 // abuso lo aplica el servidor (ver lib/auth/resend-confirmation-rate-limit.ts);
@@ -102,6 +200,9 @@ function Field({
   required = true,
   onFocus,
   onBlur,
+  error,
+  hint,
+  inputProps,
 }: {
   name: string
   label: string
@@ -116,6 +217,12 @@ function Field({
   required?: boolean
   onFocus?: () => void
   onBlur?: () => void
+  error?: string
+  hint?: string
+  inputProps?: Pick<
+    InputHTMLAttributes<HTMLInputElement>,
+    "autoCapitalize" | "autoCorrect" | "spellCheck"
+  > & { "data-1p-ignore"?: boolean; "data-lpignore"?: string }
 }) {
   const [passwordVisible, setPasswordVisible] = useState(false)
   const inputType = showPasswordToggle && type === "password" && passwordVisible
@@ -139,10 +246,13 @@ function Field({
           maxLength={maxLength}
           inputMode={inputMode}
           autoComplete={autoComplete}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={describedBy(name, hint, error)}
+          {...inputProps}
           onFocus={onFocus}
           onBlur={onBlur}
           onChange={(e) => onChange(e.target.value)}
-          className={`beyonix-login-input h-11 w-full rounded-xl border border-white/10 bg-[#0b1118] px-3.5 text-sm text-white outline-none transition-all placeholder:text-white/32 hover:border-beyonix-blue-light/45 focus:border-beyonix-sky/70 focus:ring-2 focus:ring-beyonix-blue-light/24 ${
+          className={`beyonix-login-input h-11 w-full rounded-xl border bg-[#0b1118] px-3.5 text-sm text-white outline-none transition-all placeholder:text-white/32 ${loginInputStateClassName(error)} ${
             showPasswordToggle ? "pr-12" : ""
           }`}
         />
@@ -161,6 +271,7 @@ function Field({
           </button>
         )}
       </div>
+      <FieldMessages inputId={name} hint={hint} error={error} />
     </div>
   )
 }
@@ -170,14 +281,18 @@ function TextareaField({
   value,
   onChange,
   placeholder,
-  maxLength,
+  error,
+  hint,
+  onBlur,
 }: {
   name: string
   label: string
   value: string
   onChange: (value: string) => void
   placeholder?: string
-  maxLength?: number
+  error?: string
+  hint?: string
+  onBlur?: () => void
 }) {
   return (
     <div className="md:col-span-2">
@@ -188,12 +303,15 @@ function TextareaField({
         id={name}
         name={name}
         aria-label={label}
+        aria-invalid={error ? true : undefined}
+        aria-describedby={describedBy(name, hint, error)}
         value={value}
         placeholder={placeholder}
-        maxLength={maxLength}
+        onBlur={onBlur}
         onChange={(e) => onChange(e.target.value)}
-        className="beyonix-login-textarea min-h-20 w-full resize-none rounded-xl border border-white/10 bg-[#0b1118] px-3.5 py-3 text-sm leading-5 text-white outline-none transition-all placeholder:text-white/32 hover:border-beyonix-blue-light/45 focus:border-beyonix-sky/70 focus:ring-2 focus:ring-beyonix-blue-light/24"
+        className={`beyonix-login-textarea min-h-20 w-full resize-none rounded-xl border bg-[#0b1118] px-3.5 py-3 text-sm leading-5 text-white outline-none transition-all placeholder:text-white/32 ${loginInputStateClassName(error)}`}
       />
+      <FieldMessages inputId={name} hint={hint} error={error} />
     </div>
   )
 }
@@ -263,6 +381,24 @@ function LoginContent() {
   const [resendMessageIsError, setResendMessageIsError] = useState(false)
   const [resendCooldown, setResendCooldown] = useState(0)
   const resendInFlight = useRef(false)
+  // Errores por campo del registro: se muestran al salir de un campo con
+  // contenido o, para todos los campos, después del primer intento de envío.
+  // Se derivan siempre de los valores actuales, así que cada error desaparece
+  // apenas su campo queda bien.
+  const [registerSubmitAttempted, setRegisterSubmitAttempted] = useState(false)
+  const [touchedRegisterFields, setTouchedRegisterFields] = useState<
+    ReadonlySet<RegisterField>
+  >(() => new Set())
+  // Error del proveedor asociable a un campo (email existente, usuario en
+  // uso): vale mientras el campo conserve el valor que se envió.
+  const [providerFieldError, setProviderFieldError] = useState<{
+    field: RegisterField
+    message: string
+    value: string
+  } | null>(null)
+  const submitInFlight = useRef(false)
+  // pointerdown sobre "Crear cuenta" ocurre antes del blur del campo activo.
+  const submitPressInProgress = useRef(false)
 
   const redirect = getSafeRedirect(searchParams.get("redirect"))
   const recoverPasswordHref =
@@ -317,8 +453,8 @@ function LoginContent() {
     if (searchParams.get("reset") !== "success") return
 
     setSuccess("Contraseña actualizada correctamente. Ya podés iniciar sesión.")
-    router.replace("/login", { scroll: false })
-  }, [router, searchParams])
+    router.replace(buildLoginHref(redirect), { scroll: false })
+  }, [redirect, router, searchParams])
 
   useEffect(() => {
     if (searchParams.get("auth-error") !== "confirmation") return
@@ -326,15 +462,15 @@ function LoginContent() {
     setError(
       "El enlace de confirmación no es válido o ya fue utilizado. Solicitá un nuevo correo."
     )
-    router.replace("/login", { scroll: false })
-  }, [router, searchParams])
+    router.replace(buildLoginHref(redirect), { scroll: false })
+  }, [redirect, router, searchParams])
 
   useEffect(() => {
     if (searchParams.get("email-confirmed") !== "1") return
 
     setSuccess("Email confirmado correctamente. Ya podés iniciar sesión.")
-    router.replace("/login", { scroll: false })
-  }, [router, searchParams])
+    router.replace(buildLoginHref(redirect), { scroll: false })
+  }, [redirect, router, searchParams])
 
   useEffect(() => {
     const hashParams = new URLSearchParams(window.location.hash.slice(1))
@@ -344,7 +480,11 @@ function LoginContent() {
     setError(
       "El enlace de confirmación venció o ya fue utilizado. Solicitá un correo nuevo."
     )
-    window.history.replaceState(null, "", "/login")
+    window.history.replaceState(
+      null,
+      "",
+      buildLoginHref(new URLSearchParams(window.location.search).get("redirect"))
+    )
   }, [])
 
   useEffect(() => {
@@ -553,6 +693,9 @@ function LoginContent() {
     setMode(nextMode)
     setError("")
     setSuccess("")
+    setRegisterSubmitAttempted(false)
+    setTouchedRegisterFields(new Set())
+    setProviderFieldError(null)
     setConfirmationEmail("")
     setConfirmationUserId("")
     setConfirmationHandoff("")
@@ -567,12 +710,19 @@ function LoginContent() {
       window.clearTimeout(registerRedirectTimeout.current)
       registerRedirectTimeout.current = null
     }
+    // La URL refleja el modo visible (recargar o compartir el link muestra el
+    // mismo formulario) y conserva el regreso seguro (?redirect=). `replace`:
+    // cambiar de pestaña no apila entradas en el historial.
+    router.replace(
+      buildLoginHref(redirect, nextMode === "register" ? { mode: "register" } : {}),
+      { scroll: false }
+    )
   }
 
   const getRegisterDeliveryAddress = () => {
     const locality = territorial.locality
     const province = territorial.province
-    const postalCode = territorial.postalCode
+    const postalCode = normalizeArgentinePostalCode(territorial.postalCode)
     const hasDeliveryData = [
       street,
       streetNumber,
@@ -610,44 +760,77 @@ function LoginContent() {
 
   const registerDeliveryAddress = getRegisterDeliveryAddress()
   const registerFullName = `${firstName.trim()} ${lastName.trim()}`.trim()
-  const registerNamePartsError =
-    mode === "register"
-      ? validateNamePart(firstName, "tu nombre") ||
-        validateNamePart(lastName, "tu apellido")
-      : ""
-  const registerValidationError =
-    mode === "register"
-      ? registerNamePartsError ||
-        validateRegisterPayload({
-          username,
-          name: registerFullName,
-          email,
-          dni,
-          address: registerDeliveryAddress,
-          street,
-          streetNumber,
-          locality: territorial.locality,
-          province: territorial.province,
-          postalCode: territorial.postalCode,
-          phone,
-          password,
-          references,
-        })
-      : ""
+  const registerValues: RegisterFormValues = {
+    username,
+    password,
+    confirmPassword,
+    firstName,
+    lastName,
+    dni,
+    email,
+    phone,
+    street,
+    streetNumber,
+    floor,
+    apartment,
+    province: territorial.province,
+    locality: territorial.locality,
+    postalCode: territorial.postalCode,
+    references,
+  }
+  const registerFieldErrors =
+    mode === "register" ? validateRegisterFields(registerValues) : {}
   const isRegisterReady =
-    mode === "register" &&
-    !registerValidationError &&
-    password === confirmPassword
+    mode === "register" && Object.keys(registerFieldErrors).length === 0
+
+  const getVisibleRegisterError = (field: RegisterField) => {
+    if (
+      providerFieldError?.field === field &&
+      registerValues[field] === providerFieldError.value
+    ) {
+      return providerFieldError.message
+    }
+
+    const message = registerFieldErrors[field]
+    if (!message) return ""
+    if (registerSubmitAttempted || touchedRegisterFields.has(field)) return message
+    // Espacios, "@" o invisibles en el usuario se avisan mientras se escribe.
+    if (field === "username" && getUsernameCharacterError(username)) return message
+    return ""
+  }
+  const visibleRegisterErrorFields = REGISTER_FIELD_ORDER.filter((field) =>
+    Boolean(getVisibleRegisterError(field))
+  )
+
+  // Al salir de un campo con contenido se valida ese campo; los vacíos
+  // obligatorios recién se marcan al intentar enviar. Si el foco sale porque
+  // se está pulsando "Crear cuenta", no se marca: el mensaje nuevo correría el
+  // botón entre el mousedown y el mouseup y ese primer click no enviaría (el
+  // envío valida todos los campos igual).
+  const markRegisterFieldTouched = (field: RegisterField) => {
+    if (submitPressInProgress.current) return
+    if (!registerValues[field].trim()) return
+    setTouchedRegisterFields((current) =>
+      current.has(field) ? current : new Set(current).add(field)
+    )
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
+    submitPressInProgress.current = false
+    // Guard sincrónico contra doble envío (Enter + click, doble toque):
+    // `loading` recién deshabilita el botón en el próximo render.
+    if (submitInFlight.current) return
+
     setError("")
     setSuccess("")
-    setLoading(true)
 
     if (mode === "login") {
+      submitInFlight.current = true
+      setLoading(true)
       navigationStarted.current = true
       const result = await login(identifier, password)
+      submitInFlight.current = false
       setLoading(false)
 
       if (!result.ok) {
@@ -661,56 +844,25 @@ function LoginContent() {
       return
     }
 
-    const passwordError = validatePassword(password)
-    if (passwordError) {
-      setLoading(false)
-      setError(passwordError)
+    // Todos los errores en una sola pasada, cada uno junto a su campo.
+    const registerSubmitErrors = validateRegisterFields(registerValues)
+    const firstInvalidField = getFirstFieldError(registerSubmitErrors, REGISTER_FIELD_ORDER)
+    setRegisterSubmitAttempted(true)
+
+    if (firstInvalidField) {
+      focusRegisterField(firstInvalidField)
       return
     }
 
-    if (password !== confirmPassword) {
-      setLoading(false)
-      setError("Las contraseñas no coinciden.")
-      return
-    }
-
-    const namePartsError =
-      validateNamePart(firstName, "tu nombre") ||
-      validateNamePart(lastName, "tu apellido")
-
-    if (namePartsError) {
-      setLoading(false)
-      setError(namePartsError)
-      return
-    }
-
-    const validationError = validateRegisterPayload({
-      username,
-      name: registerFullName,
-      email,
-      dni,
-      address: registerDeliveryAddress,
-      street,
-      streetNumber,
-      locality: territorial.locality,
-      province: territorial.province,
-      postalCode: territorial.postalCode,
-      phone,
-      password,
-      references,
-    })
-
-    if (validationError) {
-      setLoading(false)
-      setError(validationError)
-      return
-    }
+    submitInFlight.current = true
+    setLoading(true)
+    setProviderFieldError(null)
 
     const result = await register({
       username,
       name: registerFullName,
       email,
-      dni,
+      dni: normalizeDni(dni),
       password,
       address: registerDeliveryAddress,
       street,
@@ -718,13 +870,29 @@ function LoginContent() {
       floor,
       apartment: apartment.trim().toLocaleUpperCase("es-AR"),
       locality: territorial.locality,
-      postalCode: territorial.postalCode,
+      postalCode: normalizeArgentinePostalCode(territorial.postalCode),
       phone,
       province: territorial.province,
       references,
-    })
+    }).catch((): RegisterResult => ({
+      ok: false,
+      error:
+        "No pudimos conectarnos para crear la cuenta. Revisá tu conexión e intentá nuevamente; tus datos siguen cargados.",
+    }))
 
+    submitInFlight.current = false
     setLoading(false)
+
+    if (!result.ok && result.field) {
+      const field = result.field
+      setProviderFieldError({
+        field,
+        message: result.error || "Revisá este dato.",
+        value: registerValues[field],
+      })
+      focusRegisterField(field)
+      return
+    }
 
     if (!result.ok) {
       setError(result.error || "Error al crear cuenta")
@@ -1112,6 +1280,9 @@ function LoginContent() {
           key={mode}
           onSubmit={handleSubmit}
           autoComplete="on"
+          // El registro valida y muestra sus propios errores por campo: sin
+          // esto, el globo nativo de `required` aparecía de a uno y sin estilo.
+          noValidate={mode === "register"}
           className={mode === "register" ? "beyonix-register-form space-y-3" : "space-y-5"}
         >
           {mode === "register" && (
@@ -1121,10 +1292,30 @@ function LoginContent() {
                   Datos de acceso
                 </legend>
                 <div className="grid gap-2.5 md:grid-cols-2">
-                  <Field name="username" label="Usuario*" type="text" value={username} onChange={setUsername} placeholder="usuario.tech" maxLength={FIELD_LIMITS.username} autoComplete="username" />
+                  {/* Sin autocomplete="username": los gestores de contraseñas
+                      y el autocompletado del navegador ponían acá el email. */}
+                  <Field
+                    name={REGISTER_FIELD_INPUT_IDS.username}
+                    label="Usuario*"
+                    type="text"
+                    value={username}
+                    onChange={setUsername}
+                    onBlur={() => markRegisterFieldTouched("username")}
+                    placeholder={USERNAME_EXAMPLE}
+                    autoComplete="off"
+                    inputProps={{
+                      autoCapitalize: "none",
+                      autoCorrect: "off",
+                      spellCheck: false,
+                      "data-1p-ignore": true,
+                      "data-lpignore": "true",
+                    }}
+                    hint={`Entre ${USERNAME_MIN_LENGTH} y ${USERNAME_MAX_LENGTH} caracteres, sin espacios: letras, números, punto, guion o guion bajo. Ej.: ${USERNAME_EXAMPLE}`}
+                    error={getVisibleRegisterError("username")}
+                  />
                   <div className="relative">
                     <Field
-                      name="password"
+                      name={REGISTER_FIELD_INPUT_IDS.password}
                       label="Contraseña*"
                       type="password"
                       value={password}
@@ -1133,7 +1324,11 @@ function LoginContent() {
                       autoComplete="new-password"
                       showPasswordToggle
                       onFocus={() => setPasswordFocused(true)}
-                      onBlur={() => setPasswordFocused(false)}
+                      onBlur={() => {
+                        setPasswordFocused(false)
+                        markRegisterFieldTouched("password")
+                      }}
+                      error={getVisibleRegisterError("password")}
                     />
                     {passwordFocused && (
                       <div className="absolute left-0 top-[calc(100%+0.35rem)] z-30 w-full">
@@ -1141,7 +1336,18 @@ function LoginContent() {
                       </div>
                     )}
                   </div>
-                  <Field name="confirm-password" label="Confirmar contraseña*" type="password" value={confirmPassword} onChange={setConfirmPassword} placeholder="Repetí la contraseña" autoComplete="new-password" showPasswordToggle />
+                  <Field
+                    name={REGISTER_FIELD_INPUT_IDS.confirmPassword}
+                    label="Confirmar contraseña*"
+                    type="password"
+                    value={confirmPassword}
+                    onChange={setConfirmPassword}
+                    onBlur={() => markRegisterFieldTouched("confirmPassword")}
+                    placeholder="Repetí la contraseña"
+                    autoComplete="new-password"
+                    showPasswordToggle
+                    error={getVisibleRegisterError("confirmPassword")}
+                  />
                 </div>
               </fieldset>
 
@@ -1150,21 +1356,27 @@ function LoginContent() {
                   Datos personales
                 </legend>
                 <div className="grid gap-2.5 md:grid-cols-2">
-                  <Field name="first-name" label="Nombre*" type="text" value={firstName} onChange={setFirstName} placeholder="Juan" maxLength={FIELD_LIMITS.firstName} autoComplete="given-name" />
-                  <Field name="last-name" label="Apellido*" type="text" value={lastName} onChange={setLastName} placeholder="Pérez" maxLength={FIELD_LIMITS.lastName} autoComplete="family-name" />
-                  <Field name="dni" label="DNI*" type="tel" value={dni} onChange={(value) => setDni(onlyDigits(value, FIELD_LIMITS.dni))} placeholder="12345678" maxLength={FIELD_LIMITS.dni} inputMode="numeric" autoComplete="off" />
-                  <Field name="email" label="Email*" type="email" value={email} onChange={setEmail} placeholder="nombre@email.com" maxLength={FIELD_LIMITS.email} autoComplete="email" />
+                  <Field name={REGISTER_FIELD_INPUT_IDS.firstName} label="Nombre*" type="text" value={firstName} onChange={setFirstName} onBlur={() => markRegisterFieldTouched("firstName")} placeholder="Juan" autoComplete="given-name" error={getVisibleRegisterError("firstName")} />
+                  <Field name={REGISTER_FIELD_INPUT_IDS.lastName} label="Apellido*" type="text" value={lastName} onChange={setLastName} onBlur={() => markRegisterFieldTouched("lastName")} placeholder="Pérez" autoComplete="family-name" error={getVisibleRegisterError("lastName")} />
+                  <Field name={REGISTER_FIELD_INPUT_IDS.dni} label="DNI*" type="tel" value={dni} onChange={setDni} onBlur={() => markRegisterFieldTouched("dni")} placeholder="12345678" inputMode="numeric" autoComplete="off" error={getVisibleRegisterError("dni")} />
+                  <Field name={REGISTER_FIELD_INPUT_IDS.email} label="Email*" type="email" value={email} onChange={setEmail} onBlur={() => markRegisterFieldTouched("email")} placeholder="nombre@email.com" autoComplete="email" inputProps={{ autoCapitalize: "none", autoCorrect: "off", spellCheck: false }} error={getVisibleRegisterError("email")} />
                   <ArgentinaPhoneInput
-                    id="phone"
+                    id={REGISTER_FIELD_INPUT_IDS.phone}
                     name="phone"
                     label="Teléfono*"
                     value={phone}
                     onChange={setPhone}
+                    error={getVisibleRegisterError("phone") || undefined}
                     labelClassName="mb-1.5 block text-xs font-semibold text-white/72"
-                    outerClassName="beyonix-login-input rounded-xl border border-white/10 hover:border-beyonix-blue-light/45 focus-within:border-beyonix-sky/70"
+                    outerClassName={`beyonix-login-input rounded-xl border ${
+                      getVisibleRegisterError("phone")
+                        ? "border-[var(--account-danger-text)]"
+                        : "border-white/10 hover:border-beyonix-blue-light/45 focus-within:border-beyonix-sky/70"
+                    }`}
                     prefixClassName="border-r border-white/10 text-white/58"
                     inputClassName="text-white placeholder:text-white/32"
                     helperClassName="text-11px text-white/42"
+                    errorClassName="text-[11px] font-semibold leading-4 text-[var(--account-danger-text)]"
                   />
                 </div>
               </fieldset>
@@ -1176,43 +1388,53 @@ function LoginContent() {
                 <div className="space-y-2.5">
                   <div className="grid grid-cols-[repeat(2,minmax(0,1fr))] gap-2.5 min-[360px]:grid-cols-[repeat(3,minmax(0,1fr))] sm:grid-cols-[minmax(9rem,2.2fr)_minmax(4rem,0.85fr)_minmax(3.5rem,0.65fr)_minmax(3.5rem,0.65fr)]">
                     <div className="col-span-2 min-w-0 min-[360px]:col-span-3 sm:col-span-1">
-                      <Field name="street" label="Calle*" type="text" value={street} onChange={setStreet} placeholder="San Martín" maxLength={FIELD_LIMITS.street} autoComplete="address-line1" />
+                      <Field name={REGISTER_FIELD_INPUT_IDS.street} label="Calle*" type="text" value={street} onChange={setStreet} onBlur={() => markRegisterFieldTouched("street")} placeholder="San Martín" autoComplete="address-line1" error={getVisibleRegisterError("street")} />
                     </div>
-                    <Field name="street-number" label="Número*" type="tel" value={streetNumber} onChange={(value) => setStreetNumber(onlyDigits(value, 8))} placeholder="1234" maxLength={8} inputMode="numeric" autoComplete="address-line2" />
-                    <Field name="floor" label="Piso" type="text" value={floor} onChange={setFloor} placeholder="3" maxLength={12} autoComplete="off" required={false} />
-                    <Field name="apartment" label="Dpto" type="text" value={apartment} onChange={(value) => setApartment(value.toLocaleUpperCase("es-AR"))} placeholder="B" maxLength={12} autoComplete="off" required={false} />
+                    <Field name={REGISTER_FIELD_INPUT_IDS.streetNumber} label="Número*" type="tel" value={streetNumber} onChange={setStreetNumber} onBlur={() => markRegisterFieldTouched("streetNumber")} placeholder="1234" inputMode="numeric" autoComplete="address-line2" error={getVisibleRegisterError("streetNumber")} />
+                    <Field name={REGISTER_FIELD_INPUT_IDS.floor} label="Piso" type="text" value={floor} onChange={setFloor} onBlur={() => markRegisterFieldTouched("floor")} placeholder="3 o PB" autoComplete="off" required={false} error={getVisibleRegisterError("floor")} />
+                    <Field name={REGISTER_FIELD_INPUT_IDS.apartment} label="Dpto" type="text" value={apartment} onChange={(value) => setApartment(value.toLocaleUpperCase("es-AR"))} onBlur={() => markRegisterFieldTouched("apartment")} placeholder="B" autoComplete="off" required={false} error={getVisibleRegisterError("apartment")} />
                   </div>
                   <div className="grid gap-2.5 md:grid-cols-2">
                     <div>
-                      <label htmlFor="provincia" className="mb-1.5 block text-xs font-semibold text-white/72">
+                      <label htmlFor={REGISTER_FIELD_INPUT_IDS.province} className="mb-1.5 block text-xs font-semibold text-white/72">
                         Provincia*
                       </label>
                       <GeographicSelect
-                        id="provincia"
+                        id={REGISTER_FIELD_INPUT_IDS.province}
                         value={territorial.province}
                         options={territorial.provinceOptions}
                         onChange={territorial.handleProvinceChange}
                         placeholder="Seleccioná una provincia"
                         ariaLabel="Seleccionar provincia"
+                        invalid={Boolean(getVisibleRegisterError("province"))}
+                        describedBy={describedBy(REGISTER_FIELD_INPUT_IDS.province, undefined, getVisibleRegisterError("province"))}
                       />
+                      <FieldMessages inputId={REGISTER_FIELD_INPUT_IDS.province} error={getVisibleRegisterError("province")} />
                     </div>
                     <div>
-                      <label htmlFor="localidad" className="mb-1.5 block text-xs font-semibold text-white/72">
+                      <label htmlFor={REGISTER_FIELD_INPUT_IDS.locality} className="mb-1.5 block text-xs font-semibold text-white/72">
                         Localidad*
                       </label>
                       {territorial.manualLocalityMode ? (
                         <>
                           <input
-                            id="localidad"
+                            id={REGISTER_FIELD_INPUT_IDS.locality}
                             name="localidad"
                             type="text"
                             aria-label="Localidad"
+                            aria-invalid={getVisibleRegisterError("locality") ? true : undefined}
+                            aria-describedby={describedBy(REGISTER_FIELD_INPUT_IDS.locality, "manual", getVisibleRegisterError("locality"))}
                             required
                             value={territorial.locality}
                             onChange={(event) => territorial.setLocality(event.target.value)}
+                            onBlur={() => markRegisterFieldTouched("locality")}
                             placeholder="Ingresá tu localidad"
-                            maxLength={80}
-                            className="beyonix-login-input h-11 w-full rounded-xl border border-white/10 bg-[#0b1118] px-3.5 text-sm text-white outline-none transition-all placeholder:text-white/32 hover:border-beyonix-blue-light/45 focus:border-beyonix-sky/70 focus:ring-2 focus:ring-beyonix-blue-light/24"
+                            className={`beyonix-login-input h-11 w-full rounded-xl border bg-[#0b1118] px-3.5 text-sm text-white outline-none transition-all placeholder:text-white/32 ${loginInputStateClassName(getVisibleRegisterError("locality"))}`}
+                          />
+                          <FieldMessages
+                            inputId={REGISTER_FIELD_INPUT_IDS.locality}
+                            hint={`Hasta ${FIELD_LIMITS.locality} caracteres.`}
+                            error={getVisibleRegisterError("locality")}
                           />
                           <button
                             type="button"
@@ -1225,7 +1447,7 @@ function LoginContent() {
                       ) : (
                         <>
                           <GeographicSelect
-                            id="localidad"
+                            id={REGISTER_FIELD_INPUT_IDS.locality}
                             value={territorial.locality}
                             options={territorial.localityOptions}
                             onChange={territorial.handleLocalityChange}
@@ -1237,7 +1459,10 @@ function LoginContent() {
                             emptyLabel="No hay localidades disponibles para esta provincia."
                             errorMessage={territorial.localityLoadError}
                             ariaLabel="Seleccionar localidad"
+                            invalid={Boolean(getVisibleRegisterError("locality"))}
+                            describedBy={describedBy(REGISTER_FIELD_INPUT_IDS.locality, undefined, getVisibleRegisterError("locality"))}
                           />
+                          <FieldMessages inputId={REGISTER_FIELD_INPUT_IDS.locality} error={getVisibleRegisterError("locality")} />
                           {territorial.localityLoadError && (
                             <p className="mt-1 text-[11px] font-semibold text-red-300">
                               {territorial.localityLoadError}
@@ -1258,31 +1483,43 @@ function LoginContent() {
                   </div>
                   <div className="grid gap-2.5 md:grid-cols-2">
                     <div>
-                      <label htmlFor="cpDestino" className="mb-1.5 block text-xs font-semibold text-white/72">
+                      <label htmlFor={REGISTER_FIELD_INPUT_IDS.postalCode} className="mb-1.5 block text-xs font-semibold text-white/72">
                         Código postal*
                       </label>
                       {territorial.cpEntryIsManual ? (
-                        <input
-                          id="cpDestino"
-                          name="cpDestino"
-                          type="tel"
-                          aria-label="Código postal"
-                          required
-                          inputMode="numeric"
-                          value={territorial.postalCode}
-                          onChange={(event) =>
-                            territorial.handlePostalCodeChange(
-                              onlyDigits(event.target.value, 4)
-                            )
-                          }
-                          placeholder="Ej: 9410"
-                          maxLength={4}
-                          className="beyonix-login-input h-11 w-full rounded-xl border border-white/10 bg-[#0b1118] px-3.5 text-sm text-white outline-none transition-all placeholder:text-white/32 hover:border-beyonix-blue-light/45 focus:border-beyonix-sky/70 focus:ring-2 focus:ring-beyonix-blue-light/24"
-                        />
+                        <>
+                          <input
+                            id={REGISTER_FIELD_INPUT_IDS.postalCode}
+                            name="cpDestino"
+                            type="tel"
+                            aria-label="Código postal"
+                            aria-invalid={getVisibleRegisterError("postalCode") ? true : undefined}
+                            aria-describedby={describedBy(REGISTER_FIELD_INPUT_IDS.postalCode, "manual", getVisibleRegisterError("postalCode"))}
+                            required
+                            inputMode="numeric"
+                            value={territorial.postalCode}
+                            onChange={(event) =>
+                              territorial.handlePostalCodeChange(event.target.value)
+                            }
+                            onBlur={() => markRegisterFieldTouched("postalCode")}
+                            placeholder="Ej: 9410"
+                            className={`beyonix-login-input h-11 w-full rounded-xl border bg-[#0b1118] px-3.5 text-sm text-white outline-none transition-all placeholder:text-white/32 ${loginInputStateClassName(getVisibleRegisterError("postalCode"))}`}
+                          />
+                          <FieldMessages
+                            inputId={REGISTER_FIELD_INPUT_IDS.postalCode}
+                            hint={
+                              !getVisibleRegisterError("postalCode") &&
+                              normalizeArgentinePostalCode(territorial.postalCode) !== territorial.postalCode.trim()
+                                ? `Se guardará como ${normalizeArgentinePostalCode(territorial.postalCode)}.`
+                                : "4 números (ej.: 9120). También aceptamos el CPA completo."
+                            }
+                            error={getVisibleRegisterError("postalCode")}
+                          />
+                        </>
                       ) : (
                         <>
                           <GeographicSelect
-                            id="cpDestino"
+                            id={REGISTER_FIELD_INPUT_IDS.postalCode}
                             value={territorial.postalCode}
                             options={territorial.postalCodeOptions}
                             onChange={territorial.handlePostalCodeChange}
@@ -1304,7 +1541,10 @@ function LoginContent() {
                             compact
                             errorMessage={territorial.postalCodeLoadError}
                             ariaLabel="Seleccionar código postal"
+                            invalid={Boolean(getVisibleRegisterError("postalCode"))}
+                            describedBy={describedBy(REGISTER_FIELD_INPUT_IDS.postalCode, undefined, getVisibleRegisterError("postalCode"))}
                           />
+                          <FieldMessages inputId={REGISTER_FIELD_INPUT_IDS.postalCode} error={getVisibleRegisterError("postalCode")} />
                           {territorial.postalCodeLoadError && (
                             <div className="mt-1 space-y-0.5">
                               <p className="text-[11px] font-semibold text-red-300">
@@ -1346,7 +1586,16 @@ function LoginContent() {
                       )}
                     </div>
                   </div>
-                  <TextareaField name="references" label="Referencias / Anotaciones (máximo 80 caracteres)" value={references} onChange={setReferences} placeholder="Indicaciones para llegar, aclaraciones sobre el domicilio o el timbre..." maxLength={80} />
+                  <TextareaField
+                    name={REGISTER_FIELD_INPUT_IDS.references}
+                    label={`Referencias / Anotaciones (máximo ${FIELD_LIMITS.references} caracteres)`}
+                    value={references}
+                    onChange={setReferences}
+                    onBlur={() => markRegisterFieldTouched("references")}
+                    placeholder="Ej.: Casa (portón negro). Timbre 2, departamento B."
+                    hint={`${references.trim().length}/${FIELD_LIMITS.references}`}
+                    error={getVisibleRegisterError("references")}
+                  />
                 </div>
               </fieldset>
             </>
@@ -1370,8 +1619,37 @@ function LoginContent() {
             </div>
           )}
 
+          {mode === "register" && registerSubmitAttempted && visibleRegisterErrorFields.length > 0 && (
+            <div
+              role="alert"
+              className="rounded-xl border border-[var(--account-danger-border)] bg-[var(--account-danger-bg)] px-4 py-3 text-sm font-medium text-[var(--account-danger-text)]"
+            >
+              <p>
+                {visibleRegisterErrorFields.length === 1
+                  ? "Revisá el campo marcado:"
+                  : `Revisá los ${visibleRegisterErrorFields.length} campos marcados:`}
+              </p>
+              <ul className="mt-1 flex flex-wrap gap-x-3 gap-y-1">
+                {visibleRegisterErrorFields.map((field) => (
+                  <li key={field}>
+                    <button
+                      type="button"
+                      onClick={() => focusRegisterField(field)}
+                      className="cursor-pointer font-semibold underline underline-offset-2"
+                    >
+                      {REGISTER_FIELD_LABELS[field]}
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
           {error && (
-            <div className="rounded-xl border border-[var(--account-danger-border)] bg-[var(--account-danger-bg)] px-4 py-3 text-sm font-medium text-[var(--account-danger-text)] md:col-span-2">
+            <div
+              role="alert"
+              className="rounded-xl border border-[var(--account-danger-border)] bg-[var(--account-danger-bg)] px-4 py-3 text-sm font-medium text-[var(--account-danger-text)] md:col-span-2"
+            >
               {error}
             </div>
           )}
@@ -1387,6 +1665,18 @@ function LoginContent() {
               type="submit"
               aria-label={mode === "login" ? "Ingresar" : "Crear cuenta"}
               disabled={loading}
+              onPointerDown={() => {
+                // En pantallas táctiles el blur llega recién con los eventos
+                // de mouse de compatibilidad, después de soltar: se libera
+                // con el envío o, si no hubo envío, al rato.
+                submitPressInProgress.current = true
+                window.setTimeout(() => {
+                  submitPressInProgress.current = false
+                }, 1000)
+              }}
+              onPointerCancel={() => {
+                submitPressInProgress.current = false
+              }}
               className={`flex cursor-pointer items-center justify-center gap-2 rounded-xl border px-10 font-heading text-sm font-semibold text-white shadow-[inset_0_1px_0_rgba(255,255,255,0.08),0_14px_34px_rgba(0,0,0,0.35)] transition-all hover:-translate-y-0.5 focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-50 ${
                 mode === "login" ? "w-full" : "w-full sm:max-w-xs"
               } ${mode === "login" ? "h-12" : "h-11"} ${

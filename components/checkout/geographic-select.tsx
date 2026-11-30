@@ -45,6 +45,7 @@ export function GeographicSelect({
   emptyLabel = "No hay opciones disponibles.",
   errorMessage = "",
   ariaLabel,
+  describedBy,
 }: {
   id: string
   value: string
@@ -61,6 +62,8 @@ export function GeographicSelect({
   emptyLabel?: string
   errorMessage?: string
   ariaLabel: string
+  /** id(s) del texto de ayuda/error asociado al campo (aria-describedby). */
+  describedBy?: string
 }) {
   const listboxId = useId()
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -335,6 +338,7 @@ export function GeographicSelect({
         aria-controls={open ? listboxId : undefined}
         aria-expanded={open}
         aria-disabled={unavailable}
+        aria-describedby={describedBy || undefined}
         disabled={disabled || loading}
         onClick={() => {
           if (!unavailable) setOpen((current) => !current)

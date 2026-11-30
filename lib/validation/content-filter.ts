@@ -64,19 +64,67 @@ function normalizeForModeration(value: string) {
 // que no pasa por la moderación de contenido: igual que nombre, email y
 // domicilio, suele derivarse del nombre real ("mariano.ortiz") y la búsqueda
 // de raíces por substring rechazaba identidades legítimas.
+//
+// Límites 5-18: el 18 lo comparte lib/auth/forgot-password-identifier.ts para
+// clasificar "email o usuario" en la recuperación; las cuentas existentes ya
+// cumplen esta política, así que no se cambia en este hotfix.
+export const USERNAME_MIN_LENGTH = 5
+export const USERNAME_MAX_LENGTH = 18
+export const USERNAME_EXAMPLE = "juan.pablo"
+
+// Caracteres invisibles que suelen llegar al pegar (espacio de ancho cero,
+// BOM, marcas de dirección) o controles: no se ven, así que el mensaje debe
+// decirlo explícitamente en vez de "caracter no permitido".
+const INVISIBLE_CHARACTERS = /[\p{Cc}\p{Cf}\u2028\u2029]/u
+
+/**
+ * Error por el TIPO de caracteres (espacios, "@", invisibles, símbolos): se
+ * puede mostrar mientras se escribe. El largo se informa al salir del campo o
+ * al enviar, para no marcar como error un usuario a medio escribir.
+ */
+export function getUsernameCharacterError(username: string) {
+  const cleanUsername = username.trim()
+  if (!cleanUsername) return ""
+
+  if (INVISIBLE_CHARACTERS.test(cleanUsername)) {
+    return "El nombre de usuario tiene caracteres invisibles (suele pasar al pegarlo). Borralo y escribilo de nuevo."
+  }
+
+  if (/\s/u.test(cleanUsername)) {
+    return `El nombre de usuario no puede contener espacios. Podés usar un punto: ${USERNAME_EXAMPLE}`
+  }
+
+  if (cleanUsername.includes("@")) {
+    return `El nombre de usuario no puede ser un email ni contener @. Ejemplo: ${USERNAME_EXAMPLE}`
+  }
+
+  const invalid = [...cleanUsername].find((char) => !/^[\p{L}\p{M}0-9._-]$/u.test(char))
+  if (invalid) {
+    return `El nombre de usuario no admite «${invalid}». Usá letras, números, punto (.), guion (-) o guion bajo (_).`
+  }
+
+  return ""
+}
+
 export function validateUsername(username: string) {
   const cleanUsername = username.trim()
 
-  if (cleanUsername.length < 5) {
-    return "El nombre de usuario debe tener al menos 5 caracteres."
+  if (!cleanUsername) {
+    return "Ingresá un nombre de usuario."
   }
 
-  if (cleanUsername.length > 18) {
-    return "El nombre de usuario no puede superar los 18 caracteres."
+  const characterError = getUsernameCharacterError(cleanUsername)
+  if (characterError) return characterError
+
+  // `.length`, igual que forgot-password-identifier.ts: misma medida en ambos lados.
+  const length = cleanUsername.length
+
+  if (length < USERNAME_MIN_LENGTH) {
+    return `El nombre de usuario debe tener al menos ${USERNAME_MIN_LENGTH} caracteres.`
   }
 
-  if (!/^[\p{L}\p{M}0-9._-]+$/u.test(cleanUsername)) {
-    return "Usá solo letras, números, punto, guion o guion bajo."
+  if (length > USERNAME_MAX_LENGTH) {
+    return `El nombre de usuario no puede superar los ${USERNAME_MAX_LENGTH} caracteres (tiene ${length}).`
   }
 
   return ""

@@ -7,7 +7,16 @@ import {
   ORDER_CANCELLATION_REFUND_LABELS,
   type OrderCancellationRefundState,
 } from "../orders/order-cancellation-refund-state.ts"
-import { validatePassword } from "../validation/account-fields.ts"
+import {
+  validateApartment,
+  validateFloor,
+  validateLocality,
+  validatePassword,
+  validatePostalCode,
+  validateProvince,
+  validateStreet,
+  validateStreetNumber,
+} from "../validation/account-fields.ts"
 import { isLocalDeliveryOrder } from "../shipping/local-delivery.ts"
 import { getCustomerLocalDeliveryNotice } from "../shipping/local-delivery-outcome.ts"
 import { isRandomColorName, RANDOM_VARIANT_LABEL } from "../products/color-mode.ts"
@@ -754,29 +763,17 @@ export function formatDeliveryAddressForProfile(address: DeliveryAddressDraft) {
   ].join(", ")
 }
 
+/** Mismas reglas por campo que el registro y Mis datos (account-fields.ts). */
 export function validateDeliveryAddress(address: DeliveryAddressDraft) {
-  if (!address.calle) return "Introduce la calle."
-  if (!address.numero) return "Introduce el número de calle."
-  if (!/^\d{4,8}$/.test(address.codigoPostal)) {
-    return "El código postal debe tener entre 4 y 8 números."
-  }
-  if (!address.localidad) return "Introduce la localidad."
-  if (!address.region) return "Seleccioná una provincia válida."
-
-  const commonPattern = /^[\p{L}\p{M}0-9\s.,'°/-]+$/u
-  const values = [
-    address.calle,
-    address.numero,
-    address.piso ?? "",
-    address.departamento ?? "",
-    address.localidad,
-  ].filter(Boolean)
-
-  if (values.some((value) => !commonPattern.test(value))) {
-    return "La dirección contiene caracteres no permitidos."
-  }
-
-  return ""
+  return (
+    validateStreet(address.calle) ||
+    validateStreetNumber(address.numero) ||
+    validateFloor(address.piso ?? "") ||
+    validateApartment(address.departamento ?? "") ||
+    validatePostalCode(address.codigoPostal, address.region) ||
+    validateLocality(address.localidad) ||
+    validateProvince(address.region)
+  )
 }
 
 export function validateAccountPassword(password: string) {

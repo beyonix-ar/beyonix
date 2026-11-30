@@ -24,8 +24,8 @@ test("contraseña que cumple los 4 requisitos (8+, mayúscula, minúscula, núme
 
 test("contraseña que NO cumple los requisitos: cada regla faltante da un mensaje específico", () => {
   assert.match(validatePassword("corta1A"), /al menos 8 caracteres/)
-  assert.match(validatePassword("minuscula1"), /al menos una mayúscula/)
-  assert.match(validatePassword("MAYUSCULA1"), /al menos una minúscula/)
+  assert.match(validatePassword("minuscula1"), /al menos una letra mayúscula/)
+  assert.match(validatePassword("MAYUSCULA1"), /al menos una letra minúscula/)
   assert.match(validatePassword("SinNumero"), /al menos un número/)
 })
 
@@ -42,10 +42,17 @@ test("límite superior real: 72 bytes UTF-8 (bcrypt de Supabase Auth), ni uno m�
   assert.equal(getPasswordByteLength(maxValid), 72)
   assert.equal(validatePassword(maxValid), "")
   assert.equal(meetsPasswordRequirements(maxValid), true)
-  assert.match(validatePassword(tooLong), /demasiado larga: admite hasta 72 caracteres/)
+  // El límite es de BYTES: el mensaje lo dice y explica qué ocupa más de uno
+  // (antes decía "72 caracteres", falso con tildes, ñ o emojis).
+  assert.match(validatePassword(tooLong), /demasiado larga\. El máximo es de 72 bytes/)
+  assert.match(validatePassword(tooLong), /tilde y la ñ ocupan 2 y los emojis 4/)
+  assert.doesNotMatch(validatePassword(tooLong), /72 caracteres/)
   assert.equal(meetsPasswordRequirements(tooLong), false)
   // El panel de requisitos lo explica sólo cuando se excede.
-  assert.deepEqual(getPasswordRequirements(tooLong).filter((r) => !r.met).map((r) => r.label), ["Hasta 72 caracteres"])
+  const exceeded = getPasswordRequirements(tooLong).filter((r) => !r.met).map((r) => r.label)
+  assert.equal(exceeded.length, 1)
+  assert.match(exceeded[0], /máximo permitido \(tildes, ñ y emojis ocupan más espacio\)/)
+  assert.doesNotMatch(exceeded[0], /72 caracteres/)
   assert.equal(getPasswordRequirements(maxValid).length, 4)
 })
 

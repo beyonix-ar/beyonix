@@ -55,13 +55,16 @@ test("Mi Cuenta (components/account/profile-sections.tsx) usa el mismo component
   assert.match(profileSections, /<ArgentinaPhoneInput/)
 })
 
-test("la validación central (lib/validation/account-fields.ts) usa isValidArgentineNationalPhone en Registro y Perfil, no una regex de teléfono propia duplicada", () => {
-  const accountFields = source("lib/validation/account-fields.ts")
+test("la validación central (lib/validation/account-fields.ts) usa el validador compartido de phone-ar en Registro y Perfil, no una regex de teléfono propia duplicada", () => {
+  const accountFields = source("lib/validation/account-fields.ts").replace(/\r\n/g, "\n")
 
-  assert.match(accountFields, /import \{ isValidArgentineNationalPhone \} from "\.\/phone-ar\.ts"/)
+  assert.match(accountFields, /import \{ validateArgentinePhone \} from "\.\/phone-ar\.ts"/)
+  assert.match(accountFields, /export function validatePhone\(value: string\) \{\n  return validateArgentinePhone\(value\)\n\}/)
 
-  const phoneChecks = [...accountFields.matchAll(/isValidArgentineNationalPhone\(data\.phone/g)]
-  assert.equal(phoneChecks.length, 2, "validateRegisterPayload y validateProfilePayload deben usar el validador compartido")
+  // Registro (campos y payload) y Perfil pasan por validatePhone.
+  assert.match(accountFields, /phone: validatePhone\(values\.phone\)/)
+  assert.match(accountFields, /validatePhone\(data\.phone\) \|\|/)
+  assert.match(accountFields, /phone: validatePhone\(data\.phone\)/)
 
   // La vieja regex /^\d{8,15}$/ (rango pensado para el string crudo con
   // +54/0 incluidos) ya no debe quedar en este archivo.

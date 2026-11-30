@@ -31,6 +31,7 @@ import { parseArgentineStreetAddress } from "../andreani/address-parsing.ts"
 import {
   ANDREANI_EMAIL_MAX_LENGTH,
   ANDREANI_LOCALITY_MAX_LENGTH,
+  getAndreaniLocalityTooLongMessage,
   ANDREANI_POSTAL_CODE_PATTERN,
   ANDREANI_RECIPIENT_NAME_MAX_LENGTH,
   ANDREANI_STREET_MAX_LENGTH,
@@ -433,7 +434,7 @@ export function getCheckoutOrderCustomerValidationError(
 
   if (!customer.localidad || customer.localidad.length > ANDREANI_LOCALITY_MAX_LENGTH) {
     return customer.localidad
-      ? `La localidad no puede superar los ${ANDREANI_LOCALITY_MAX_LENGTH} caracteres.`
+      ? getAndreaniLocalityTooLongMessage(customer.localidad)
       : "Ingresá la localidad de entrega."
   }
 

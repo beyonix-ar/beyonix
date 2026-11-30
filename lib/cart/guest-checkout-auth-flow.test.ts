@@ -67,12 +67,12 @@ test("B. login exitoso: vuelve al destino seguro del ?redirect= (el checkout)", 
   assert.match(login, /const redirect = getSafeRedirect\(searchParams\.get\("redirect"\)\)/)
   const begin = between(login, "const beginAuthenticatedRedirect = useCallback(() => {", "}, [redirect, router])")
   assert.match(begin, /router\.replace\(redirect\)/)
-  const loginBranch = between(login, 'if (mode === "login") {', "const passwordError = validatePassword(password)")
+  const loginBranch = between(login, 'if (mode === "login") {', "const registerSubmitErrors = validateRegisterFields(registerValues)")
   assert.match(loginBranch, /beginAuthenticatedRedirect\(\)/)
 })
 
 test("E. login fallido: muestra el error, no navega (redirect intacto) y no toca el carrito", () => {
-  const loginBranch = between(login, 'if (mode === "login") {', "const passwordError = validatePassword(password)")
+  const loginBranch = between(login, 'if (mode === "login") {', "const registerSubmitErrors = validateRegisterFields(registerValues)")
   const failure = between(loginBranch, "if (!result.ok) {", "navigationStarted.current = false\n      beginAuthenticatedRedirect()")
   assert.match(failure, /setError\(result\.error \|\| "Error al iniciar sesión"\)/)
   assert.doesNotMatch(failure, /router\.|window\.location|history\./)
@@ -92,9 +92,15 @@ test("D. registro: la espera de confirmación conserva el redirect y al confirma
   )
 })
 
-test("F. cambiar login <-> registro no navega: el ?redirect= y el carrito quedan intactos", () => {
+test("F. cambiar login <-> registro sincroniza la URL (replace) conservando el ?redirect= y sin tocar el carrito", () => {
   const modeChange = between(login, "const handleModeChange = (", "const getRegisterDeliveryAddress")
-  assert.doesNotMatch(modeChange, /router\.|window\.location|history\.|clearCart/)
+  // La URL refleja el modo visible: recargar ya no vuelve al formulario anterior.
+  assert.match(modeChange, /router\.replace\(\n\s+buildLoginHref\(redirect, nextMode === "register" \? \{ mode: "register" \} : \{\}\),\n\s+\{ scroll: false \}\n\s+\)/)
+  // Sin push (no apila historial), sin recarga completa y sin tocar el carrito.
+  assert.doesNotMatch(modeChange, /router\.push|window\.location|history\.|clearCart/)
+  assert.equal(redirectAfterAuth(buildLoginHref(CHECKOUT_PATH, { mode: "register" })), CHECKOUT_PATH)
+  assert.equal(buildLoginHref(CHECKOUT_PATH, { mode: "register" }), "/login?mode=register&redirect=%2Fcheckout")
+  assert.equal(buildLoginHref("https://sitio-malicioso.com", { mode: "register" }), "/login?mode=register")
 })
 
 test("G. refresh en /login: el carrito invitado se rehidrata desde sessionStorage y el dueño se resuelve como invitado", () => {

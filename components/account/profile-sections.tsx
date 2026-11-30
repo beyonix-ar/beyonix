@@ -30,18 +30,57 @@ import { useTerritorialSelector } from "@/hooks/use-territorial-selector"
 import { supabase } from "@/lib/supabase/client"
 import { getPasswordUpdateErrorMessage } from "@/lib/auth/password-update-messages"
 import {
-  buildDeliveryAddressDraft,
   nonEmptyAccountText,
   uppercaseAccountText,
-  validateDeliveryAddress,
 } from "@/lib/account/account-utils"
 import {
   FIELD_LIMITS,
+  PROFILE_FIELD_ORDER,
+  getFirstFieldError,
   meetsPasswordRequirements,
+  normalizeArgentinePostalCode,
+  normalizeDni,
   validatePassword,
   onlyDigits,
-  validateProfilePayload,
+  validateProfileFields,
+  type ProfileField,
+  type ProfileValidationPayload,
 } from "@/lib/validation/account-fields"
+
+// id del elemento enfocable de cada campo editable de "Mis datos".
+const PROFILE_FIELD_INPUT_IDS: Record<ProfileField, string> = {
+  name: "profile-name",
+  dni: "profile-dni",
+  phone: "profile-phone",
+  calle: "profile-street",
+  numero: "profile-street-number",
+  piso: "profile-floor",
+  departamento: "profile-apartment",
+  province: "mis-datos-provincia",
+  localidad: "mis-datos-localidad",
+  postalCode: "mis-datos-cp",
+  references: "profile-references",
+}
+
+function focusProfileField(field: ProfileField) {
+  window.requestAnimationFrame(() => {
+    const element = document.getElementById(PROFILE_FIELD_INPUT_IDS[field])
+    if (!element) return
+    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches
+    element.scrollIntoView({ block: "center", behavior: reduceMotion ? "auto" : "smooth" })
+    if (!(element instanceof HTMLButtonElement && element.disabled)) {
+      element.focus({ preventScroll: true })
+    }
+  })
+}
+
+// El nombre no se edita en "Mis datos": validarlo acá dejaría al cliente sin
+// forma de guardar su dirección si el nombre histórico no cumple las reglas.
+function validateEditableProfileFields(data: ProfileValidationPayload) {
+  const errors = validateProfileFields(data)
+  delete errors.name
+  return errors
+}
 const PASSWORD_CHANGE_COOLDOWN_DAYS = 15
 const PASSWORD_CHANGE_COOLDOWN_MS =
   PASSWORD_CHANGE_COOLDOWN_DAYS * 24 * 60 * 60 * 1000
@@ -331,6 +370,9 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
   const [avatarUrl, setAvatarUrl] = useState(user?.avatarUrl ?? "")
   const [saved, setSaved] = useState(false)
   const [profileError, setProfileError] = useState("")
+  // Tras el primer intento de guardar, los errores por campo se recalculan
+  // con cada cambio: desaparecen apenas el campo queda bien.
+  const [profileSaveAttempted, setProfileSaveAttempted] = useState(false)
   const [avatarLoading, setAvatarLoading] = useState(false)
   const [avatarError, setAvatarError] = useState("")
   const storedDni = onlyDigits(user?.dni ?? "", FIELD_LIMITS.dni)
@@ -374,43 +416,36 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
     }
   }, [formSignature, saved])
 
+  const profileValues: ProfileValidationPayload = {
+    name: user?.name ?? "",
+    phone,
+    dni: canEditDni ? dni : storedDni,
+    calle: street,
+    numero: streetNumber,
+    piso: floor,
+    departamento: apartment,
+    localidad: territorial.locality,
+    province: territorial.province,
+    postalCode: territorial.postalCode,
+    references,
+  }
+  const profileFieldErrors = profileSaveAttempted
+    ? validateEditableProfileFields(profileValues)
+    : {}
+
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
     setProfileError("")
-    const normalizedDni = canEditDni ? dni : storedDni
+    setProfileSaveAttempted(true)
+    const normalizedDni = canEditDni ? normalizeDni(dni) : storedDni
 
-    const validationError = validateProfilePayload({
-      name: user?.name ?? "",
-      phone,
-      dni: normalizedDni,
-      calle: street,
-      numero: streetNumber,
-      piso: floor,
-      departamento: apartment,
-      localidad: territorial.locality,
-      province: territorial.province,
-      postalCode: territorial.postalCode,
-      references,
-    })
+    const firstInvalidField = getFirstFieldError(
+      validateEditableProfileFields(profileValues),
+      PROFILE_FIELD_ORDER
+    )
 
-    if (validationError) {
-      setProfileError(validationError)
-      return
-    }
-
-    const deliveryAddress = buildDeliveryAddressDraft({
-      postalCode: territorial.postalCode,
-      street,
-      streetNumber,
-      floor,
-      apartment,
-      locality: territorial.locality,
-      province: territorial.province,
-    })
-    const deliveryError = validateDeliveryAddress(deliveryAddress)
-
-    if (deliveryError) {
-      setProfileError(deliveryError)
+    if (firstInvalidField) {
+      focusProfileField(firstInvalidField)
       return
     }
 
@@ -421,7 +456,7 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
       const normalizedApartment = uppercaseAccountText(apartment.trim())
       const normalizedLocality = uppercaseAccountText(territorial.locality.trim())
       const normalizedReferences = uppercaseAccountText(references.trim())
-      const normalizedPostalCode = territorial.postalCode.trim()
+      const normalizedPostalCode = normalizeArgentinePostalCode(territorial.postalCode)
       await updateUser({
         phone,
         dni: normalizedDni,
@@ -574,16 +609,15 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
                 />
                 {canEditDni ? (
                   <InputField
+                    id={PROFILE_FIELD_INPUT_IDS.dni}
                     label="DNI"
                     type="tel"
                     value={dni}
-                    onChange={(value) =>
-                      setDni(onlyDigits(value, FIELD_LIMITS.dni))
-                    }
+                    onChange={setDni}
                     placeholder="12345678"
                     icon={IdCard}
-                    maxLength={FIELD_LIMITS.dni}
                     inputMode="numeric"
+                    error={profileFieldErrors.dni}
                   />
                 ) : (
                   <ReadOnlyField
@@ -593,10 +627,11 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
                   />
                 )}
                 <ArgentinaPhoneInput
-                  id="profile-phone"
+                  id={PROFILE_FIELD_INPUT_IDS.phone}
                   label="Teléfono móvil"
                   value={phone}
                   onChange={setPhone}
+                  error={profileFieldErrors.phone}
                 />
                 <ReadOnlyField
                   className="sm:col-span-2 xl:col-span-2"
@@ -621,36 +656,44 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
             </div>
 
             <div className="grid gap-2.5 md:grid-cols-6 xl:grid-cols-12">
-              <InputField className="md:col-span-4 xl:col-span-5" label="Calle" type="text" value={street} onChange={(value) => setStreet(uppercaseAccountText(value))} placeholder="San Martín" icon={MapPin} maxLength={FIELD_LIMITS.street} />
-              <InputField className="md:col-span-2 xl:col-span-2" label="Número" type="text" value={streetNumber} onChange={(value) => setStreetNumber(onlyDigits(value, 8))} placeholder="1234" icon={Hash} maxLength={8} inputMode="numeric" />
-              <InputField className="md:col-span-2 xl:col-span-2" label="Piso opcional" type="text" value={floor} onChange={(value) => setFloor(uppercaseAccountText(value))} placeholder="3" icon={Hash} maxLength={12} />
-              <InputField className="md:col-span-2 xl:col-span-3" label="Departamento opcional" type="text" value={apartment} onChange={(value) => setApartment(uppercaseAccountText(value))} placeholder="B" icon={Hash} maxLength={12} />
+              <InputField id={PROFILE_FIELD_INPUT_IDS.calle} className="md:col-span-4 xl:col-span-5" label="Calle" type="text" value={street} onChange={(value) => setStreet(uppercaseAccountText(value))} placeholder="San Martín" icon={MapPin} error={profileFieldErrors.calle} />
+              <InputField id={PROFILE_FIELD_INPUT_IDS.numero} className="md:col-span-2 xl:col-span-2" label="Número" type="text" value={streetNumber} onChange={setStreetNumber} placeholder="1234" icon={Hash} inputMode="numeric" error={profileFieldErrors.numero} />
+              <InputField id={PROFILE_FIELD_INPUT_IDS.piso} className="md:col-span-2 xl:col-span-2" label="Piso opcional" type="text" value={floor} onChange={(value) => setFloor(uppercaseAccountText(value))} placeholder="3 o PB" icon={Hash} error={profileFieldErrors.piso} />
+              <InputField id={PROFILE_FIELD_INPUT_IDS.departamento} className="md:col-span-2 xl:col-span-3" label="Departamento opcional" type="text" value={apartment} onChange={(value) => setApartment(uppercaseAccountText(value))} placeholder="B" icon={Hash} error={profileFieldErrors.departamento} />
               <div className="grid gap-2.5 md:col-span-6 md:grid-cols-[1fr_1.8fr_0.7fr] xl:col-span-12">
               <div className="min-w-0 space-y-1">
                 <label className="block text-11px font-semibold uppercase tracking-widest text-[var(--account-text-muted)]">
                   Provincia
                 </label>
                 <GeographicSelect
-                  id="mis-datos-provincia"
+                  id={PROFILE_FIELD_INPUT_IDS.province}
                   value={territorial.province}
                   options={territorial.provinceOptions}
                   onChange={territorial.handleProvinceChange}
                   placeholder="Seleccioná una provincia"
                   ariaLabel="Seleccionar provincia"
+                  invalid={Boolean(profileFieldErrors.province)}
+                  describedBy={profileFieldErrors.province ? "mis-datos-provincia-error" : undefined}
                 />
+                {profileFieldErrors.province && (
+                  <p id="mis-datos-provincia-error" className="text-xs text-[var(--account-danger-text)]">
+                    {profileFieldErrors.province}
+                  </p>
+                )}
               </div>
 
               <div className="min-w-0 space-y-1">
                 {territorial.manualLocalityMode ? (
                   <>
                     <InputField
+                      id={PROFILE_FIELD_INPUT_IDS.localidad}
                       label="Localidad"
                       type="text"
                       value={territorial.locality}
                       onChange={(value) => territorial.setLocality(uppercaseAccountText(value))}
                       placeholder="Rosario"
                       icon={MapPin}
-                      maxLength={60}
+                      error={profileFieldErrors.localidad}
                     />
                     <button
                       type="button"
@@ -666,7 +709,9 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
                       Localidad
                     </label>
                     <GeographicSelect
-                      id="mis-datos-localidad"
+                      id={PROFILE_FIELD_INPUT_IDS.localidad}
+                      invalid={Boolean(profileFieldErrors.localidad)}
+                      describedBy={profileFieldErrors.localidad ? "mis-datos-localidad-error" : undefined}
                       value={territorial.locality}
                       options={territorial.localityOptions}
                       onChange={territorial.handleLocalityChange}
@@ -679,6 +724,11 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
                       errorMessage={territorial.localityLoadError}
                       ariaLabel="Seleccionar localidad"
                     />
+                    {profileFieldErrors.localidad && (
+                      <p id="mis-datos-localidad-error" className="text-xs text-[var(--account-danger-text)]">
+                        {profileFieldErrors.localidad}
+                      </p>
+                    )}
                     {territorial.localityLoadError && (
                       <p className="text-11px font-semibold text-[var(--account-danger-text)]">
                         {territorial.localityLoadError}
@@ -700,14 +750,15 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
               <div className="min-w-0 space-y-1">
                 {territorial.cpEntryIsManual ? (
                   <InputField
+                    id={PROFILE_FIELD_INPUT_IDS.postalCode}
                     label="Código postal"
                     type="tel"
                     value={territorial.postalCode}
-                    onChange={(value) => territorial.handlePostalCodeChange(onlyDigits(value, FIELD_LIMITS.postalCode))}
+                    onChange={territorial.handlePostalCodeChange}
                     placeholder="2000"
                     icon={Hash}
-                    maxLength={FIELD_LIMITS.postalCode}
                     inputMode="numeric"
+                    error={profileFieldErrors.postalCode}
                   />
                 ) : (
                   <>
@@ -715,7 +766,9 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
                       Código postal
                     </label>
                     <GeographicSelect
-                      id="mis-datos-cp"
+                      id={PROFILE_FIELD_INPUT_IDS.postalCode}
+                      invalid={Boolean(profileFieldErrors.postalCode)}
+                      describedBy={profileFieldErrors.postalCode ? "mis-datos-cp-error" : undefined}
                       value={territorial.postalCode}
                       options={territorial.postalCodeOptions}
                       onChange={territorial.handlePostalCodeChange}
@@ -738,6 +791,11 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
                       errorMessage={territorial.postalCodeLoadError}
                       ariaLabel="Seleccionar código postal"
                     />
+                    {profileFieldErrors.postalCode && (
+                      <p id="mis-datos-cp-error" className="text-xs text-[var(--account-danger-text)]">
+                        {profileFieldErrors.postalCode}
+                      </p>
+                    )}
                     {territorial.postalCodeLoadError && (
                       <div className="space-y-0.5">
                         <p className="text-11px font-semibold text-[var(--account-danger-text)]">
@@ -781,13 +839,15 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
               </div>
 
               <TextareaField
+                id={PROFILE_FIELD_INPUT_IDS.references}
                 className="md:col-span-6 xl:col-span-12"
                 label="Referencias para llegar"
                 value={references}
                 onChange={(value) => setReferences(uppercaseAccountText(value))}
                 placeholder="Entre calles, fachada blanca, portón negro, antes de llegar a la esquina."
                 icon={MapPin}
-                maxLength={FIELD_LIMITS.references}
+                hint={`${references.trim().length}/${FIELD_LIMITS.references}`}
+                error={profileFieldErrors.references}
               />
             </div>
           </div>

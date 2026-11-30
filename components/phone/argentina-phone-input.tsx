@@ -45,6 +45,7 @@ export function ArgentinaPhoneInput({
   helperClassName,
   hideHelper = false,
   inputMode = "numeric",
+  errorClassName,
 }: {
   id?: string
   label?: string | null
@@ -66,9 +67,16 @@ export function ArgentinaPhoneInput({
   helperClassName?: string
   hideHelper?: boolean
   inputMode?: InputHTMLAttributes<HTMLInputElement>["inputMode"]
+  /** Clases del mensaje de error (por defecto, tokens --account-*). */
+  errorClassName?: string
 }) {
   const generatedId = useId()
   const inputId = id ?? generatedId
+  const helperId = `${inputId}-helper`
+  const errorId = `${inputId}-error`
+  const describedBy = [hideHelper ? "" : helperId, error ? errorId : ""]
+    .filter(Boolean)
+    .join(" ")
   const displayValue = normalizeArgentineNationalPhone(value)
 
   useEffect(() => {
@@ -108,6 +116,7 @@ export function ArgentinaPhoneInput({
                 ? "border-[var(--account-danger-border)]"
                 : "border-[var(--account-border)] focus-within:border-[var(--account-border-strong)] hover:border-[var(--account-border-strong)]",
             ),
+          outerClassName && error && "!border-[var(--account-danger-text)]",
         )}
       >
         <span
@@ -124,6 +133,8 @@ export function ArgentinaPhoneInput({
           name={name}
           type="tel"
           aria-label={label ?? "Teléfono"}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={describedBy || undefined}
           required={required}
           disabled={disabled}
           value={displayValue}
@@ -133,10 +144,9 @@ export function ArgentinaPhoneInput({
           // (incluye "+", espacios, guiones, paréntesis) antes de que
           // normalizeArgentineNationalPhone() pueda limpiarlos, así que un
           // pegado con símbolos + código de país nunca llegaba a sobrar lo
-          // suficiente como para detectar y sacar el "54". El largo final ya
-          // queda acotado dentro del normalizador (siempre corta a
-          // ARGENTINA_NATIONAL_PHONE_MAX_LENGTH dígitos) -- este límite es
-          // sólo un techo generoso contra pegados absurdamente largos.
+          // suficiente como para detectar y sacar el "54". El normalizador no
+          // recorta dígitos (un exceso se ve y lo informa la validación);
+          // este límite es sólo un techo generoso contra pegados absurdos.
           maxLength={32}
           inputMode={inputMode}
           autoComplete={autoComplete}
@@ -149,6 +159,7 @@ export function ArgentinaPhoneInput({
       </div>
       {!hideHelper && (
         <p
+          id={helperId}
           className={
             helperClassName ?? "text-11px text-[var(--account-text-muted)]"
           }
@@ -156,7 +167,14 @@ export function ArgentinaPhoneInput({
           Ejemplo: {placeholder} · No agregues el 0.
         </p>
       )}
-      {error && <p className="text-xs text-[var(--account-danger-text)]">{error}</p>}
+      {error && (
+        <p
+          id={errorId}
+          className={errorClassName ?? "text-xs text-[var(--account-danger-text)]"}
+        >
+          {error}
+        </p>
+      )}
     </div>
   )
 }

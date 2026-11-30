@@ -1,6 +1,7 @@
 import "server-only"
 
 import {
+  FIELD_LIMITS,
   normalizeArgentineLocality,
   normalizeArgentineLocationKey,
   normalizeArgentineProvinceKey,
@@ -290,7 +291,7 @@ export async function getCheckoutPostalCodes(
   const localityKey = normalizeArgentineLocationKey(normalizedLocality)
   if (
     normalizedLocality.length < 2 ||
-    normalizedLocality.length > 80 ||
+    normalizedLocality.length > FIELD_LIMITS.locality ||
     !/\p{L}/u.test(normalizedLocality) ||
     !localityKey
   ) {

@@ -8,6 +8,7 @@ import {
   formatArgentinePhoneForDisplay,
   isValidArgentineNationalPhone,
   normalizeArgentineNationalPhone,
+  validateArgentinePhone,
 } from "./phone-ar.ts"
 
 test("1. tipeado simple, sin nada que limpiar", () => {
@@ -41,11 +42,18 @@ test("combinado: espacios + guiones + paréntesis + +54 en un mismo pegado", () 
   assert.equal(normalizeArgentineNationalPhone("+54 (341) 123-4567"), "3411234567")
 })
 
-test("7. +54 duplicado nunca queda pegado en el resultado", () => {
-  assert.equal(normalizeArgentineNationalPhone("+54+54 341 1234567"), "3411234567")
-  assert.equal(normalizeArgentineNationalPhone("5454 3411234567"), "3411234567")
-  // Nunca debe sobrevivir un "54" colgando al principio del resultado final.
-  assert.doesNotMatch(normalizeArgentineNationalPhone("+54+54 341 1234567"), /^54/)
+// Antes se quitaban todos los "54" repetidos en un `while`. Un prefijo
+// duplicado es una entrada contradictoria: no se elimina de forma repetitiva,
+// se conserva lo escrito y se pide revisarlo (nunca queda aceptado un número
+// con un "54" colgando, ni uno obtenido borrando prefijos sin límite).
+test("7. +54 duplicado no se elimina repetidamente: se conserva y se rechaza", () => {
+  assert.equal(normalizeArgentineNationalPhone("+54+54 341 1234567"), "+54+543411234567")
+  assert.match(validateArgentinePhone("+54+54 341 1234567"), /No pudimos interpretar el formato/)
+  assert.equal(normalizeArgentineNationalPhone("5454 3411234567"), "54543411234567")
+  assert.match(validateArgentinePhone("5454 3411234567"), /demasiados dígitos/)
+  for (const value of ["+54+54 341 1234567", "5454 3411234567"]) {
+    assert.equal(isValidArgentineNationalPhone(normalizeArgentineNationalPhone(value)), false)
+  }
 })
 
 test("formato típico de WhatsApp/agenda (+54 9 ...): el 9 pegado junto al código de país se descarta, nunca uno tipeado a mano", () => {
@@ -57,9 +65,12 @@ test("formato típico de WhatsApp/agenda (+54 9 ...): el 9 pegado junto al códi
   assert.equal(normalizeArgentineNationalPhone("93411234"), "93411234")
 })
 
-test("nunca deja \"0\" duplicado ni \"+540...\" (0 después de 54 también se limpia)", () => {
+test("nunca deja \"+540...\" (0 después de 54 también se limpia); \"00\" es acceso internacional, no un 0 duplicado", () => {
   assert.equal(normalizeArgentineNationalPhone("+54 0341 1234567"), "3411234567")
-  assert.equal(normalizeArgentineNationalPhone("003411234567"), "3411234567")
+  // "00 34 1123 4567" es una llamada a España (+34): antes se borraban los
+  // dos ceros y quedaba un número de Rosario.
+  assert.equal(normalizeArgentineNationalPhone("003411234567"), "003411234567")
+  assert.match(validateArgentinePhone("003411234567"), /teléfono de Argentina/)
 })
 
 test("8. teléfonos ya guardados con formatos históricos distintos convergen al mismo canónico", () => {
@@ -91,10 +102,28 @@ test("letras y basura no numérica se descartan sin romper", () => {
   assert.equal(normalizeArgentineNationalPhone(undefined), "")
 })
 
-test("largo excesivo se recorta al máximo, nunca crece sin límite", () => {
+// Antes el normalizador recortaba a 11 dígitos: un número mal escrito (con
+// el "15" de celular, o un dígito de más) se convertía en OTRO número
+// aparentemente válido. Ahora el exceso se conserva y la validación lo informa.
+test("largo excesivo NUNCA se recorta: queda inválido para que la persona lo corrija", () => {
+  // Un dígito de más (13 con el 15): no hay forma inequívoca de leerlo.
+  const conDigitoDeMas = normalizeArgentineNationalPhone("0341 15 123 45678")
+  assert.equal(conDigitoDeMas, "3411512345678")
+  assert.equal(isValidArgentineNationalPhone(conDigitoDeMas), false)
+  assert.match(validateArgentinePhone("0341 15 123 45678"), /demasiados dígitos/)
+
   const muyLargo = "1".repeat(40)
-  const result = normalizeArgentineNationalPhone(muyLargo)
-  assert.ok(result.length <= ARGENTINA_NATIONAL_PHONE_MAX_LENGTH)
+  assert.equal(normalizeArgentineNationalPhone(muyLargo), muyLargo)
+  assert.ok(normalizeArgentineNationalPhone(muyLargo).length > ARGENTINA_NATIONAL_PHONE_MAX_LENGTH)
+  assert.equal(isValidArgentineNationalPhone(normalizeArgentineNationalPhone(muyLargo)), false)
+})
+
+test("validateArgentinePhone da un mensaje específico por caso", () => {
+  assert.equal(validateArgentinePhone("+54 9 280 412-3456"), "")
+  assert.equal(validateArgentinePhone("280 4123456"), "")
+  assert.match(validateArgentinePhone(""), /Ingresá tu número de teléfono/)
+  assert.match(validateArgentinePhone("1234"), /incompleto/)
+  assert.match(validateArgentinePhone("123456789012"), /demasiados dígitos/)
 })
 
 test("isValidArgentineNationalPhone: acepta el rango 8-11 dígitos, rechaza corto/largo/no numérico", () => {

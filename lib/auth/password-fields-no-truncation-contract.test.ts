@@ -40,7 +40,7 @@ for (const file of FILES) {
 
 test("el login no aplica reglas de creación: sólo envía identificador y contraseña", () => {
   const page = readFileSync("app/login/page.tsx", "utf8").replace(/\r\n/g, "\n")
-  const loginBranch = page.slice(page.indexOf('if (mode === "login") {'), page.indexOf("const passwordError = validatePassword(password)"))
+  const loginBranch = page.slice(page.indexOf('if (mode === "login") {'), page.indexOf("const registerSubmitErrors = validateRegisterFields(registerValues)"))
   assert.match(loginBranch, /await login\(identifier, password\)/)
   assert.doesNotMatch(loginBranch, /validatePassword|meetsPasswordRequirements|trim\(\)|normalize\(/)
   const login = readFileSync("lib/auth/login.ts", "utf8")

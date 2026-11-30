@@ -25,6 +25,18 @@ export const ANDREANI_APARTMENT_MAX_LENGTH = 40
 export const ANDREANI_LOCALITY_MAX_LENGTH = 40
 
 /**
+ * La cuenta guarda la localidad oficial completa (el catálogo Georef que usa
+ * BEYONIX llega a 64 caracteres), pero la creación del envío Andreani admite
+ * 40 y no existe una denominación logística alternativa inequívoca: no se
+ * abrevia ni se cambia el dato. El pedido se frena ANTES de crearse y de
+ * cobrar (checkout-order-creation.ts y el paso de datos del checkout).
+ */
+export function getAndreaniLocalityTooLongMessage(locality: string) {
+  const name = locality.trim()
+  return `El nombre de tu localidad («${name}») tiene ${name.length} caracteres y el sistema del correo admite hasta ${ANDREANI_LOCALITY_MAX_LENGTH} para generar el envío, por eso todavía no podemos completar esta compra online. Tus datos quedan guardados sin cambios; escribinos para coordinar la entrega.`
+}
+
+/**
  * Peso máximo POR BULTO B2C. La planilla oficial (api-orden-envio-3) no lo
  * documenta: es la política que BEYONIX aplica (AndreaniClient.crearEnvio) y
  * que el estimador respeta al dividir un carrito en bultos. La tarifa

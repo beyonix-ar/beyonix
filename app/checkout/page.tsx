@@ -173,6 +173,10 @@ import {
   normalizeArgentineNationalPhone,
 } from "@/lib/validation/phone-ar"
 import {
+  ANDREANI_LOCALITY_MAX_LENGTH,
+  getAndreaniLocalityTooLongMessage,
+} from "@/lib/andreani/shipment-limits"
+import {
   ANDREANI_DESTINATION_UNAVAILABLE_MESSAGE,
   type AndreaniBranchWithDistance,
 } from "@/lib/andreani/types"
@@ -486,7 +490,15 @@ function getFirstInvalidCheckoutField(
   if (calle.length < 2 || calle.length > FIELD_LIMITS.street || !hasLetters(calle)) return "calle"
   if (numero.length < 1) return "numero"
   if (!/^\d{4}$/.test(cpDestino)) return "cpDestino"
-  if (localidad.length < 2 || !hasLetters(localidad)) return "localidad"
+  // El límite de Andreani se informa acá, antes del envío y del pago (ver
+  // getAndreaniLocalityTooLongMessage); la cuenta conserva el nombre oficial.
+  if (
+    localidad.length < 2 ||
+    localidad.length > ANDREANI_LOCALITY_MAX_LENGTH ||
+    !hasLetters(localidad)
+  ) {
+    return "localidad"
+  }
   if (provincia.length < 2 || !hasLetters(provincia)) return "provincia"
 
   return null
@@ -2710,6 +2722,11 @@ export default function CheckoutPage() {
                                 </button>
                               )}
                             </>
+                          )}
+                          {formData.localidad.trim().length > ANDREANI_LOCALITY_MAX_LENGTH && (
+                            <p role="alert" className="text-xs font-semibold text-red-300">
+                              {getAndreaniLocalityTooLongMessage(formData.localidad)}
+                            </p>
                           )}
                         </div>
                         <div className="space-y-0.5">

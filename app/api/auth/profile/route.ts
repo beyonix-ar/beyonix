@@ -3,6 +3,22 @@ import { NextResponse } from "next/server"
 import { normalizeUsername } from "@/lib/auth/username"
 import { normalizeArgentineNationalPhone } from "@/lib/validation/phone-ar"
 import { createAdminClient } from "@/lib/supabase/admin"
+import {
+  normalizeArgentinePostalCode,
+  normalizeDni,
+  validateApartment,
+  validateDni,
+  validateFloor,
+  validateFullName,
+  validateLocality,
+  validatePhone,
+  validatePostalCode,
+  validateProvince,
+  validateReferences,
+  validateStreet,
+  validateStreetNumber,
+} from "@/lib/validation/account-fields"
+import { validateUsername } from "@/lib/validation/content-filter"
 
 function getBearerToken(request: Request) {
   return request.headers.get("authorization")?.replace(/^Bearer\s+/i, "").trim()
@@ -16,6 +32,37 @@ function onlyDigits(value: unknown, maxLength: number) {
 
 function optionalText(value: unknown) {
   return typeof value === "string" ? value.trim() : undefined
+}
+
+/**
+ * Misma política por campo que Registro y "Mis datos" (account-fields.ts),
+ * repetida server-side: el navegador no es fuente de verdad. Sólo se validan
+ * los campos presentes en el PATCH (p. ej. el avatar viaja solo). Devuelve el
+ * primer error con el campo del body al que corresponde.
+ */
+function validateProfilePatch(body: Record<string, unknown>) {
+  const text = (key: string) => optionalText(body[key])
+  const checks: Array<[string, () => string]> = [
+    ["name", () => validateFullName(text("name") ?? "")],
+    ["username", () => validateUsername(text("username") ?? "")],
+    ["phone", () => validatePhone(text("phone") ?? "")],
+    ["street", () => validateStreet(text("street") ?? "")],
+    ["streetNumber", () => validateStreetNumber(text("streetNumber") ?? "")],
+    ["floor", () => validateFloor(text("floor") ?? "")],
+    ["apartment", () => validateApartment(text("apartment") ?? "")],
+    ["province", () => validateProvince(text("province") ?? "")],
+    ["city", () => validateLocality(text("city") ?? "")],
+    ["postalCode", () => validatePostalCode(text("postalCode") ?? "", text("province"))],
+    ["references", () => validateReferences(text("references") ?? "")],
+  ]
+
+  for (const [field, check] of checks) {
+    if (text(field) === undefined) continue
+    const error = check()
+    if (error) return { field, error }
+  }
+
+  return null
 }
 
 function isMissingDniColumnError(error: { message?: string; details?: string; code?: string }) {
@@ -118,7 +165,17 @@ export async function PATCH(request: Request) {
     return NextResponse.json({ error: "Sesión inválida." }, { status: 401 })
   }
 
-  const body = await request.json().catch(() => ({}))
+  const parsedBody: unknown = await request.json().catch(() => ({}))
+  const body: Record<string, unknown> =
+    parsedBody && typeof parsedBody === "object" && !Array.isArray(parsedBody)
+      ? (parsedBody as Record<string, unknown>)
+      : {}
+  const patchError = validateProfilePatch(body)
+
+  if (patchError) {
+    return NextResponse.json(patchError, { status: 400 })
+  }
+
   const { data: currentProfile, error: currentProfileError } = await admin
     .from("profiles")
     .select("*")
@@ -133,7 +190,13 @@ export async function PATCH(request: Request) {
   }
 
   const payload: Record<string, unknown> = {}
-  const dniFromRequest = onlyDigits(body.dni, 8)
+  // El DNI no se recorta: un valor con letras o de más de 8 dígitos se
+  // rechaza (antes `slice(0, 8)` guardaba otro número en silencio).
+  const dniText = optionalText(body.dni)
+  if (dniText && validateDni(dniText)) {
+    return NextResponse.json({ field: "dni", error: validateDni(dniText) }, { status: 400 })
+  }
+  const dniFromRequest = dniText === undefined ? undefined : normalizeDni(dniText)
   const currentDni = onlyDigits(currentProfile?.dni ?? user.user_metadata?.dni, 8) ?? ""
 
   if (optionalText(body.name) !== undefined) payload.nombre = optionalText(body.name)
@@ -148,7 +211,7 @@ export async function PATCH(request: Request) {
   if (optionalText(body.streetNumber) !== undefined) payload.numero = optionalText(body.streetNumber)
   if (optionalText(body.floor) !== undefined) payload.piso = optionalText(body.floor) || null
   if (optionalText(body.apartment) !== undefined) payload.departamento = optionalText(body.apartment)?.toLocaleUpperCase("es-AR") || null
-  if (optionalText(body.postalCode) !== undefined) payload.codigo_postal = optionalText(body.postalCode)
+  if (optionalText(body.postalCode) !== undefined) payload.codigo_postal = normalizeArgentinePostalCode(optionalText(body.postalCode) ?? "")
   if (optionalText(body.province) !== undefined) payload.provincia = optionalText(body.province)
   if (optionalText(body.city) !== undefined) payload.localidad = optionalText(body.city)
   if (optionalText(body.avatarUrl) !== undefined) payload.avatar_url = optionalText(body.avatarUrl)
@@ -214,8 +277,14 @@ export async function PATCH(request: Request) {
       )
     }
 
+    // Nunca el mensaje crudo de Postgres/PostgREST (nombres de columnas,
+    // constraints): sólo se registra server-side.
+    console.error("PROFILE_UPDATE_ERROR", {
+      code: updateResult.error?.code,
+      message: updateResult.error?.message,
+    })
     return NextResponse.json(
-      { error: updateResult.error?.message || "No se pudo guardar el perfil." },
+      { error: "No se pudo guardar el perfil. Intentá nuevamente en unos minutos." },
       { status: 500 },
     )
   }

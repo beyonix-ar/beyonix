@@ -25,9 +25,17 @@ import type {
   User,
 } from "@supabase/supabase-js"
 import {
+  normalizeArgentinePostalCode,
+  normalizeDni,
   validateRegisterPayload,
+  type RegisterField,
 } from "@/lib/validation/account-fields"
 import { normalizeArgentineNationalPhone } from "@/lib/validation/phone-ar"
+import {
+  SIGNUP_CONNECTIVITY_ERROR,
+  SIGNUP_EXISTING_EMAIL_ERROR,
+  mapSignupError,
+} from "@/lib/auth/signup-errors"
 const PASSWORD_RECOVERY_KEY = "beyonix-password-recovery"
 const AUTH_LAST_ACTIVITY_KEY = "beyonix-auth-last-activity"
 const AUTH_SESSION_STARTED_KEY = "beyonix-auth-session-started"
@@ -260,6 +268,16 @@ export interface RegisterPayload {
   references?: string
 }
 
+export interface RegisterResult {
+  ok: boolean
+  error?: string
+  /** Campo del formulario al que corresponde el error, cuando es inequívoco. */
+  field?: RegisterField
+  requiresConfirmation?: boolean
+  pendingUserId?: string
+  confirmationHandoff?: string
+}
+
 interface AuthContextType {
   user: BeyonixUser | null
 
@@ -281,13 +299,7 @@ interface AuthContextType {
 
   register: (
     data: RegisterPayload
-  ) => Promise<{
-    ok: boolean
-    error?: string
-    requiresConfirmation?: boolean
-    pendingUserId?: string
-    confirmationHandoff?: string
-  }>
+  ) => Promise<RegisterResult>
 
   logout: () => Promise<void>
 
@@ -998,13 +1010,7 @@ export function AuthProvider({
     useCallback(
       async (
         form: RegisterPayload
-      ): Promise<{
-        ok: boolean
-        error?: string
-        requiresConfirmation?: boolean
-        pendingUserId?: string
-        confirmationHandoff?: string
-      }> => {
+      ): Promise<RegisterResult> => {
         localStorage.removeItem(PASSWORD_RECOVERY_KEY)
 
         const validationError =
@@ -1081,14 +1087,14 @@ export function AuthProvider({
           email,
           username,
           nombre: form.name.trim(),
-          dni: form.dni.trim(),
+          dni: normalizeDni(form.dni),
           telefono: normalizeArgentineNationalPhone(form.phone) || null,
           calle: form.street?.trim() || null,
           numero: form.streetNumber?.trim() || null,
           piso: form.floor?.trim() || null,
           departamento: form.apartment?.trim().toLocaleUpperCase("es-AR") || null,
           localidad: form.locality?.trim() || null,
-          codigo_postal: form.postalCode?.trim() || null,
+          codigo_postal: normalizeArgentinePostalCode(form.postalCode ?? "") || null,
           provincia: form.province?.trim() || null,
           referencias: form.references?.trim() || null,
           confirmation_handoff: confirmationHandoff,
@@ -1135,7 +1141,7 @@ export function AuthProvider({
           return {
             ok: false,
             error:
-              "No pudimos crear la cuenta. Revisá los datos o intentá nuevamente en unos minutos.",
+              SIGNUP_CONNECTIVITY_ERROR,
           }
         }
 
@@ -1152,42 +1158,9 @@ export function AuthProvider({
             error,
           })
 
-          if (
-            error.code === "user_already_exists" ||
-            error.message.toLowerCase().includes("already registered")
-          ) {
-            return {
-              ok: false,
-              error:
-                "Ya existe una cuenta con ese email.",
-            }
-          }
-
-          if (
-            error.code === "over_email_send_rate_limit" ||
-            error.status === 429
-          ) {
-            return {
-              ok: false,
-              error:
-                "Se enviaron demasiados correos. Esperá unos minutos e intentá nuevamente.",
-            }
-          }
-
-          if (
-            error.message.toLowerCase().includes("confirmation email")
-          ) {
-            return {
-              ok: false,
-              error:
-                "No pudimos enviar el correo de confirmación. Intentá nuevamente en unos minutos.",
-            }
-          }
-
           return {
             ok: false,
-            error:
-              "No pudimos crear la cuenta. Revisá los datos o intentá nuevamente en unos minutos.",
+            ...mapSignupError(error),
           }
         }
 
@@ -1213,8 +1186,9 @@ export function AuthProvider({
 
           return {
             ok: false,
+            field: "email",
             error:
-              "Ya existe una cuenta con ese email. Iniciá sesión o recuperá tu contraseña.",
+              SIGNUP_EXISTING_EMAIL_ERROR,
           }
         }
 

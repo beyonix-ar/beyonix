@@ -15,6 +15,7 @@ export function InputField({
   maxLength,
   inputMode,
   className,
+  id,
 }: {
   label: string
   type: string
@@ -29,10 +30,14 @@ export function InputField({
   maxLength?: number
   inputMode?: InputHTMLAttributes<HTMLInputElement>["inputMode"]
   className?: string
+  /** Asocia label, input y mensaje de error (accesibilidad y foco al primer error). */
+  id?: string
 }) {
+  const errorId = id && error ? `${id}-error` : undefined
+
   return (
     <div className={cn("space-y-1", className)}>
-      <label className="block text-11px font-semibold uppercase tracking-widest text-[var(--account-text-muted)]">
+      <label htmlFor={id} className="block text-11px font-semibold uppercase tracking-widest text-[var(--account-text-muted)]">
         {label}
       </label>
       <div
@@ -46,7 +51,10 @@ export function InputField({
       >
         <Icon className="pointer-events-none absolute left-3.5 size-4 text-[var(--account-text-muted)]" />
         <input
+          id={id}
           type={type}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={errorId}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
@@ -56,7 +64,7 @@ export function InputField({
         />
         {rightElement && <div className="absolute right-3">{rightElement}</div>}
       </div>
-      {error && <p className="text-xs text-[var(--account-danger-text)]">{error}</p>}
+      {error && <p id={errorId} className="text-xs text-[var(--account-danger-text)]">{error}</p>}
     </div>
   )
 }
@@ -69,6 +77,9 @@ export function TextareaField({
   icon: Icon,
   maxLength,
   className,
+  id,
+  error,
+  hint,
 }: {
   label: string
   value: string
@@ -77,15 +88,30 @@ export function TextareaField({
   icon: ElementType
   maxLength?: number
   className?: string
+  id?: string
+  error?: string
+  hint?: string
 }) {
+  const errorId = id && error ? `${id}-error` : undefined
+  const hintId = id && hint ? `${id}-hint` : undefined
+
   return (
     <div className={cn("space-y-1", className)}>
-      <label className="block text-11px font-semibold uppercase tracking-widest text-[var(--account-text-muted)]">
+      <label htmlFor={id} className="block text-11px font-semibold uppercase tracking-widest text-[var(--account-text-muted)]">
         {label}
       </label>
-      <div className="relative rounded-xl border border-[var(--account-border)] bg-[var(--account-input)] transition-colors hover:border-[var(--account-border-strong)] focus-within:border-[var(--account-border-strong)] focus-within:ring-3 focus-within:ring-[var(--account-focus-ring)]">
+      <div
+        className={`relative rounded-xl border bg-[var(--account-input)] transition-colors focus-within:ring-3 ${
+          error
+            ? "border-[var(--account-danger-border)] focus-within:border-[var(--account-danger-border)] focus-within:ring-[var(--account-danger-border)]/20"
+            : "border-[var(--account-border)] hover:border-[var(--account-border-strong)] focus-within:border-[var(--account-border-strong)] focus-within:ring-[var(--account-focus-ring)]"
+        }`}
+      >
         <Icon className="pointer-events-none absolute left-3.5 top-3.5 size-4 text-[var(--account-text-muted)]" />
         <textarea
+          id={id}
+          aria-invalid={error ? true : undefined}
+          aria-describedby={[hintId, errorId].filter(Boolean).join(" ") || undefined}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
@@ -94,6 +120,8 @@ export function TextareaField({
           className="min-h-16 w-full resize-none bg-transparent py-2.5 pl-10 pr-4 text-sm font-medium text-[var(--account-text-primary)] outline-none placeholder:text-[var(--account-text-muted)]"
         />
       </div>
+      {hint && <p id={hintId} className="text-11px text-[var(--account-text-muted)]">{hint}</p>}
+      {error && <p id={errorId} className="text-xs text-[var(--account-danger-text)]">{error}</p>}
     </div>
   )
 }

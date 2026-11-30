@@ -153,10 +153,10 @@ test("BLOQUEANTE 2: una localidad más larga de lo que Andreani acepta se bloque
     ...validCustomer,
     localidad: "L".repeat(41),
   })
-  assert.match(
-    getCheckoutOrderCustomerValidationError(customer),
-    /localidad no puede superar los 40 caracteres/,
-  )
+  const error = getCheckoutOrderCustomerValidationError(customer)
+  // Mensaje explícito: nombra la localidad, su largo y el límite del correo.
+  assert.match(error, /tiene 41 caracteres y el sistema del correo admite hasta 40/)
+  assert.match(error, /todavía no podemos completar esta compra online/)
 })
 
 test("BLOQUEANTE 2: un código postal que no sean 4 números exactos se bloquea en checkout, antes de crear la orden", () => {
