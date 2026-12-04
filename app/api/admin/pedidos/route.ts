@@ -5,7 +5,14 @@ import type { AdminPendingFacts } from "@/lib/orders/admin-pending-actions"
 import { loadAdminPendingFacts } from "@/lib/orders/admin-pending-facts-server"
 import { loadLocalDeliveryOutcomeSummaries } from "@/lib/orders/local-delivery-outcomes-server"
 import type { CustomerLocalDeliveryOutcome } from "@/lib/shipping/local-delivery-outcome"
-import { getPaymentIncidents, isPaymentIncidentAction, PAYMENT_INCIDENT_ACTIONS } from "@/lib/orders/payment-incidents"
+import {
+  canViewUnconfirmedPaymentIncidents,
+  filterAuditEventsForRole,
+  getPaymentIncidentActionsForRole,
+  getPaymentIncidents,
+  isPaymentIncidentAction,
+} from "@/lib/orders/payment-incidents"
+import { loadOpenUnconfirmedPaymentOrderIds } from "@/lib/orders/unconfirmed-payment-incidents-server"
 import { parseAdminArchiveFilter } from "@/lib/orders/order-visibility"
 import type {
   SupabasePedido,
@@ -99,6 +106,15 @@ export async function GET(request: Request) {
   // cada carga normal del panel esperaba una consulta Supabase extra sin
   // límite acotado en el camino caliente del admin (ver investigación
   // Gateway Timeout, 2026-09-11).
+  // Pago aprobado en Mercado Pago que BEYONIX no confirmó: el pedido puede
+  // seguir fuera del circuito operativo (admin_visible_at null, ver
+  // set_order_admin_visibility) o haber quedado fuera de los 500 más
+  // recientes. Sus pedidos se suman aparte según el estado REAL de la alerta
+  // (abierta), no su antigüedad. Sólo Admin y Super Admin; nunca cambia nada.
+  const unconfirmedPaymentIncidentsPromise = notificationView && canViewUnconfirmedPaymentIncidents(auth.profile.rol)
+    ? loadOpenUnconfirmedPaymentOrderIds(auth.admin)
+    : Promise.resolve(null)
+
   let ordersQuery = auth.admin
     .from("ordenes")
     .select(notificationView ? notificationColumns : "*", {
@@ -144,9 +160,32 @@ export async function GET(request: Request) {
   }
 
   const pedidos = (orderRows ?? []) as unknown as SupabasePedido[]
+  // Sólo Admin y Super Admin reciben el estado de la consulta: "unavailable"
+  // = no se pudo verificar (nunca "cero alertas"). El resto de la campana
+  // sigue funcionando y la próxima consulta recupera el estado real.
+  let paymentIncidentsStatus: "ok" | "unavailable" | null = null
+  const openIncidents = await unconfirmedPaymentIncidentsPromise
+  if (openIncidents) {
+    paymentIncidentsStatus = openIncidents.status
+    const loadedIds = new Set(pedidos.map((pedido) => Number(pedido.id)))
+    const missingIds = openIncidents.status === "ok" ? openIncidents.orderIds.filter((id) => !loadedIds.has(id)) : []
+    for (let start = 0; start < missingIds.length; start += 200) {
+      const { data: alertOrders, error: alertOrdersError } = await auth.admin
+        .from("ordenes")
+        .select(notificationColumns)
+        .in("id", missingIds.slice(start, start + 200))
+      if (alertOrdersError) {
+        console.error("ADMIN_UNCONFIRMED_PAYMENT_ORDERS_ERROR", { code: alertOrdersError.code ?? null })
+        paymentIncidentsStatus = "unavailable"
+        break
+      }
+      pedidos.push(...((alertOrders ?? []) as unknown as SupabasePedido[]))
+    }
+  }
+  const paymentIncidentsField = paymentIncidentsStatus ? { paymentIncidentsStatus } : {}
   if (!pedidos.length) {
     if (orderId > 0) return Response.json({ error: "El pedido no existe." }, { status: 404 })
-    return Response.json({ pedidos, total: notificationView ? 0 : searchTotal ?? count ?? 0 })
+    return Response.json({ pedidos, total: notificationView ? 0 : searchTotal ?? count ?? 0, ...paymentIncidentsField })
   }
 
   // Hechos de despacho y del orquestador financiero para las acciones
@@ -190,12 +229,13 @@ export async function GET(request: Request) {
       localOutcomesPromise,
     ])
     // Sólo los incidentes de pago (con su resolución): la campana cuenta los
-    // abiertos y deja de contarlos apenas se resuelven.
+    // abiertos y deja de contarlos apenas se resuelven. El operador nunca
+    // recibe la alerta de pago sin confirmar (datos financieros del pago).
     const { data: incidentRows, error: incidentsError } = await auth.admin
       .from("order_audit_events")
       .select("*")
       .in("order_id", orderIds)
-      .in("action", [...PAYMENT_INCIDENT_ACTIONS])
+      .in("action", getPaymentIncidentActionsForRole(auth.profile.rol))
       .order("created_at", { ascending: true })
     if (incidentsError) {
       return databaseErrorResponse(incidentsError, "No se pudieron cargar los incidentes de pago.")
@@ -250,6 +290,7 @@ export async function GET(request: Request) {
         local_delivery_outcome: localOutcomes.get(pedido.id) ?? null,
       })),
       total: pedidos.length,
+      ...paymentIncidentsField,
     })
   }
 
@@ -476,7 +517,11 @@ export async function GET(request: Request) {
 
   // Incidentes de pago (reintegro externo / contracargo): su resolución vive
   // aparte y el evento original no se toca. Sin resolución = alerta activa.
-  const resolvedEvents = await attachIncidentResolutions(auth.admin, (auditEventsResult.data ?? []) as SupabaseOrderAuditEvent[])
+  // El operador conserva el historial, salvo la alerta de pago sin confirmar.
+  const resolvedEvents = await attachIncidentResolutions(
+    auth.admin,
+    filterAuditEventsForRole((auditEventsResult.data ?? []) as SupabaseOrderAuditEvent[], auth.profile.rol),
+  )
   if ("error" in resolvedEvents) return resolvedEvents.error
   for (const event of resolvedEvents.events) {
     const currentEvents = auditEventsByOrder.get(event.order_id) ?? []

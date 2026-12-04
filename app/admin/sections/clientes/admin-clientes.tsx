@@ -45,6 +45,7 @@ import {
 import { AdminDatePicker } from "../../components/admin-date-picker"
 import { formatPrice } from "../productos/helpers"
 import { ReservationAbusePanel } from "./reservation-abuse-panel"
+import { CreditTopupIncidentsPanel } from "./credit-topup-incidents-panel"
 
 
 
@@ -1209,7 +1210,8 @@ export function AdminClientes({
 }: {
   initialActiveOnly?: boolean
 }) {
-  const { isSuperAdmin } = useAuth()
+  const { user, isSuperAdmin } = useAuth()
+  const canManageFinancialIncidents = user?.rol === "admin" || user?.rol === "super_admin"
   const {
     clientes,
     blockedIdentifiers,
@@ -1346,6 +1348,8 @@ export function AdminClientes({
         savingId={topupSavingId}
         onResolve={resolveCreditTopup}
       />
+
+      {canManageFinancialIncidents && <CreditTopupIncidentsPanel />}
 
       <BlockedClientsPanel
         blockedIdentifiers={blockedIdentifiers}

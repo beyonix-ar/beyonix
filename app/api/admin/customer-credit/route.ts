@@ -273,6 +273,14 @@ export async function POST(request: Request) {
         { status: 409 }
       )
     }
+    // Crédito que respalda la resolución de una incidencia financiera: sólo un
+    // Admin/Super Admin identificado puede anularlo (la incidencia se reabre).
+    if (error instanceof Error && /FINANCIAL_EVIDENCE_(ANNULMENT_FORBIDDEN|MOVEMENT_IMMUTABLE)/.test(error.message)) {
+      return NextResponse.json(
+        { error: "Este crédito respalda la resolución de una incidencia de carga de saldo: sólo un Admin o Super Admin puede anularlo, y al hacerlo la incidencia vuelve a quedar abierta." },
+        { status: 409 }
+      )
+    }
     return NextResponse.json(
       {
         error:

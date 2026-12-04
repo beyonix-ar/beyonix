@@ -8,6 +8,11 @@ import {
   type AdminOrderCancellationAction,
 } from "@/lib/orders/admin-order-cancellation-reasons"
 import type { SupabasePedido } from "@/lib/supabase/types"
+import {
+  verifyMercadoPagoBeforeAdminCancellation,
+  type AdminCancellationMercadoPagoCheck,
+} from "@/lib/orders/admin-cancellation-mercadopago-check"
+import { safeErrorMetadata } from "@/lib/security/safe-error"
 
 const VALID_ACTIONS: AdminOrderCancellationAction[] = ["reject", "cancel"]
 const VALID_REASON_CODES = new Set(ADMIN_ORDER_CANCELLATION_REASONS.map((r) => r.value))
@@ -61,6 +66,38 @@ export async function POST(
   const forceCancel = action === "cancel" && auth.profile.rol === "super_admin"
   if (forceCancel && reasonText.length < 10) {
     return NextResponse.json({ error: "Describí el motivo de la intervención con al menos 10 caracteres." }, { status: 400 })
+  }
+
+  // P1 n.º 6: pedido de Mercado Pago sin pago confirmado -> se consulta
+  // Mercado Pago antes de cancelar (Admin y Super Admin). La RPC exige la
+  // constancia de esta verificación dentro de su transacción.
+  let mercadoPagoCheck: AdminCancellationMercadoPagoCheck
+  try {
+    mercadoPagoCheck = await verifyMercadoPagoBeforeAdminCancellation(auth.admin, orderId, auth.user.id)
+  } catch (error) {
+    console.error("ADMIN_CANCELLATION_MERCADOPAGO_CHECK_FAILED", safeErrorMetadata(error))
+    mercadoPagoCheck = { kind: "unverified", reason: "provider_error" }
+  }
+  if (mercadoPagoCheck.kind === "approved_payment") {
+    return NextResponse.json(
+      {
+        error:
+          "Mercado Pago informa un pago aprobado para este pedido. No se canceló: quedó registrado en Incidentes de pago para revisarlo.",
+      },
+      { status: 409 },
+    )
+  }
+  if (mercadoPagoCheck.kind === "payment_in_process") {
+    return NextResponse.json(
+      { error: "El pedido tiene un pago en proceso en Mercado Pago. No se puede cancelar hasta que se resuelva." },
+      { status: 409 },
+    )
+  }
+  if (mercadoPagoCheck.kind === "unverified") {
+    return NextResponse.json(
+      { error: "No pudimos verificar los pagos del pedido con Mercado Pago. No se canceló; reintentá en unos minutos." },
+      { status: 503 },
+    )
   }
 
   const cancellation = forceCancel
@@ -133,6 +170,24 @@ export async function POST(
     }
     if (message.includes("SUPER_ADMIN_REQUIRED")) {
       return NextResponse.json({ error: "Sólo Super Admin puede forzar la cancelación." }, { status: 403 })
+    }
+    if (message.includes("MERCADOPAGO_PAYMENT_EVIDENCE_PRESENT")) {
+      return NextResponse.json(
+        { error: "Hay un pago de Mercado Pago aprobado o en proceso para este pedido. No se canceló: revisá Incidentes de pago." },
+        { status: 409 },
+      )
+    }
+    if (message.includes("MERCADOPAGO_VERIFICATION_REQUIRED")) {
+      return NextResponse.json(
+        { error: "La verificación con Mercado Pago venció antes de cancelar. Reintentá la acción." },
+        { status: 409 },
+      )
+    }
+    if (message.includes("CREDIT_RESTITUTION_NOT_VERIFIED")) {
+      return NextResponse.json(
+        { error: "No se pudo restituir el saldo a favor del cliente. El pedido no se canceló; reintentá en unos minutos." },
+        { status: 409 },
+      )
     }
     if (message.includes("CANCELLATION_REASON_REQUIRED")) {
       return NextResponse.json({ error: "Indicá un motivo de al menos 10 caracteres." }, { status: 400 })

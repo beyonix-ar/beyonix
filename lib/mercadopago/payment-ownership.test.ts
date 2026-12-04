@@ -8,7 +8,7 @@ import {
   type MercadoPagoCheckoutAttemptRow,
 } from "./checkout-attempt.ts"
 import { supersedeStaleMercadoPagoOrder, type SupersedableMercadoPagoOrder } from "./checkout-supersede.ts"
-import { findMercadoPagoPaymentForOrder } from "./customer-credit-topups.ts"
+import { findMercadoPagoPaymentsForOrder } from "./customer-credit-topups.ts"
 import { isMercadoPagoPaymentForOrder } from "./order-payment.ts"
 
 // Caso real (orden #3 / BX-1003, sólo lectura): la numeración de pedidos se
@@ -105,7 +105,7 @@ async function withMercadoPagoSearch<T>(results: unknown[], run: () => Promise<T
   const originalToken = process.env.MERCADOPAGO_ACCESS_TOKEN
   process.env.MERCADOPAGO_ACCESS_TOKEN = "TEST-token"
   globalThis.fetch = (async () =>
-    new Response(JSON.stringify({ results }), { status: 200, headers: { "Content-Type": "application/json" } })) as typeof fetch
+    new Response(JSON.stringify({ results, paging: { total: results.length, limit: 50, offset: 0 } }), { status: 200, headers: { "Content-Type": "application/json" } })) as typeof fetch
   try {
     return await run()
   } finally {
@@ -115,13 +115,13 @@ async function withMercadoPagoSearch<T>(results: unknown[], run: () => Promise<T
 }
 
 test("8. la búsqueda por orden descarta el pago ajeno: la preferencia sin pago puede continuar", async () => {
-  const found = await withMercadoPagoSearch([foreignApprovedPayment], () => findMercadoPagoPaymentForOrder(currentOrder()))
-  assert.equal(found, null)
+  const found = await withMercadoPagoSearch([foreignApprovedPayment], () => findMercadoPagoPaymentsForOrder(currentOrder()))
+  assert.deepEqual(found, { complete: true, payments: [] })
 
   const own = await withMercadoPagoSearch([foreignApprovedPayment, ownApprovedPayment], () =>
-    findMercadoPagoPaymentForOrder(currentOrder()),
+    findMercadoPagoPaymentsForOrder(currentOrder()),
   )
-  assert.equal(own?.id, ownApprovedPayment.id)
+  assert.deepEqual(own.payments.map((payment) => payment.id), [ownApprovedPayment.id])
 })
 
 function fakeAdmin() {
@@ -129,7 +129,12 @@ function fakeAdmin() {
   for (const method of ["eq", "in", "is", "or", "update", "insert", "select"]) chain[method] = () => chain
   chain.maybeSingle = () => Promise.resolve({ data: { id: 3 }, error: null })
   chain.then = (resolve: (value: unknown) => unknown) => resolve({ data: null, error: null })
-  return { from: () => chain, rpc: () => Promise.resolve({ data: [], error: null }) } as never
+  // La baja + restitución es una sola transacción en la base (verificada con
+  // PostgreSQL real en checkout-cancellation-restitution-db.test.mjs).
+  const cancelled = [{ cancelled: true, credit_restored: 0, credit_movement_id: null, credit_deferred: false, benefit_restored: false }]
+  const rpc = (name: string) =>
+    Promise.resolve({ data: name === "cancel_mercadopago_checkout_with_restitution" ? cancelled : [], error: null })
+  return { from: () => chain, rpc } as never
 }
 
 test("9. cambio de precio + intento viejo: con sólo el pago ajeno se reemplaza, nunca 'ya pagada'", async () => {
@@ -137,7 +142,7 @@ test("9. cambio de precio + intento viejo: con sólo el pago ajeno se reemplaza,
     supersedeStaleMercadoPagoOrder(fakeAdmin(), currentOrder(), {
       dependencies: {
         expirePreference: async () => {},
-        findPayment: (order) => findMercadoPagoPaymentForOrder(order),
+        findPayments: (order) => findMercadoPagoPaymentsForOrder(order),
       },
       currentEconomicFingerprint: "checkout-economics:v2:new-price",
       now: NOW,
@@ -150,7 +155,7 @@ test("9. cambio de precio + intento viejo: con sólo el pago ajeno se reemplaza,
     supersedeStaleMercadoPagoOrder(fakeAdmin(), currentOrder(), {
       dependencies: {
         expirePreference: async () => {},
-        findPayment: (order) => findMercadoPagoPaymentForOrder(order),
+        findPayments: (order) => findMercadoPagoPaymentsForOrder(order),
       },
       currentEconomicFingerprint: "checkout-economics:v2:new-price",
       now: NOW,
@@ -183,9 +188,9 @@ test("11. 'Esta compra ya fue pagada' sólo sale de evidencia real de pago de ES
   // segura que encontró el pago aprobado propio.
   assert.equal(uses, 4)
   const supersede = readSource("./checkout-supersede.ts")
-  assert.match(supersede, /findPayment: \(order\) => findMercadoPagoPaymentForOrder\(order\)/)
+  assert.match(supersede, /findPayments: \(order, now\) => findMercadoPagoPaymentsForOrder\(order, now\)/)
   assert.doesNotMatch(supersede, /findMercadoPagoPaymentByExternalReference/)
   const expiration = readSource("../orders/mercadopago-expiration.ts")
-  assert.match(expiration, /findMercadoPagoPaymentForOrder\(order\)/)
+  assert.match(expiration, /findMercadoPagoPaymentsForOrder\(order, now\)/)
   assert.doesNotMatch(expiration, /findMercadoPagoPaymentByExternalReference/)
 })

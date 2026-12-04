@@ -4,8 +4,9 @@ import test from "node:test"
 
 import { supersedeStaleMercadoPagoOrder, type SupersedableMercadoPagoOrder } from "./checkout-supersede.ts"
 import {
+  classifyMercadoPagoOrderPaymentsForCancellation,
   findMercadoPagoPaymentByExternalReference,
-  findMercadoPagoPaymentForOrder,
+  findMercadoPagoPaymentsForOrder,
 } from "./customer-credit-topups.ts"
 import { isMercadoPagoPaymentForOrder } from "./order-payment.ts"
 import { refundMercadoPagoOrderPayment } from "./order-refund.ts"
@@ -98,7 +99,8 @@ async function withMercadoPagoSearch<T>(
     const url = new URL(String(input))
     const reference = url.searchParams.get("external_reference") ?? ""
     searchedReferences.push(reference)
-    return new Response(JSON.stringify({ results: resultsByReference[reference] ?? [] }), {
+    const results = resultsByReference[reference] ?? []
+    return new Response(JSON.stringify({ results, paging: { total: results.length, limit: 50, offset: 0 } }), {
       status: 200,
       headers: { "Content-Type": "application/json" },
     })
@@ -227,7 +229,12 @@ function fakeSupersedeAdmin() {
   for (const method of ["eq", "in", "is", "or", "update", "insert", "select"]) chain[method] = () => chain
   chain.maybeSingle = () => Promise.resolve({ data: { id: 3 }, error: null })
   chain.then = (resolve: (value: unknown) => unknown) => resolve({ data: null, error: null })
-  return { from: () => chain, rpc: () => Promise.resolve({ data: [], error: null }) } as never
+  // La baja + restitución es una sola transacción en la base (verificada con
+  // PostgreSQL real en checkout-cancellation-restitution-db.test.mjs).
+  const cancelled = [{ cancelled: true, credit_restored: 0, credit_movement_id: null, credit_deferred: false, benefit_restored: false }]
+  const rpc = (name: string) =>
+    Promise.resolve({ data: name === "cancel_mercadopago_checkout_with_restitution" ? cancelled : [], error: null })
+  return { from: () => chain, rpc } as never
 }
 
 test("8. la baja segura busca pagos por order:<uuid> y sigue frenando con un pago propio aprobado", async () => {
@@ -237,7 +244,7 @@ test("8. la baja segura busca pagos por order:<uuid> y sigue frenando con un pag
       result: await supersedeStaleMercadoPagoOrder(fakeSupersedeAdmin(), newOrder(), {
         dependencies: {
           expirePreference: async () => {},
-          findPayment: (order) => findMercadoPagoPaymentForOrder(order),
+          findPayments: (order) => findMercadoPagoPaymentsForOrder(order),
         },
         currentEconomicFingerprint: "checkout-economics:v2:new-price",
         now: new Date(AFTER_ORDER),
@@ -252,12 +259,12 @@ test("8. la baja segura busca pagos por order:<uuid> y sigue frenando con un pag
   assert.equal(paid.result, "already_paid")
 
   const supersede = readSource("./checkout-supersede.ts")
-  assert.match(supersede, /findPayment: \(order\) => findMercadoPagoPaymentForOrder\(order\)/)
+  assert.match(supersede, /findPayments: \(order, now\) => findMercadoPagoPaymentsForOrder\(order, now\)/)
 })
 
 test("9. el cron de expiración busca por order:<uuid>", async () => {
   const expiration = readSource("../orders/mercadopago-expiration.ts")
-  assert.match(expiration, /findMercadoPagoPaymentForOrder\(order\)/)
+  assert.match(expiration, /findMercadoPagoPaymentsForOrder\(order, now\)/)
   assert.match(expiration, /mercadopago_checkout_fingerprint, mercadopago_reference, mercadopago_reference_assigned_at,/)
 
   const cronOrder = {
@@ -269,7 +276,10 @@ test("9. el cron de expiración busca por order:<uuid>", async () => {
   }
   const found = await withMercadoPagoSearch(
     { [`order:${NEW_REFERENCE}`]: [payment()], "3": [oldNumericPayment] },
-    async (searched) => ({ searched, payment: await findMercadoPagoPaymentForOrder(cronOrder) }),
+    async (searched) => {
+      const evidence = classifyMercadoPagoOrderPaymentsForCancellation(await findMercadoPagoPaymentsForOrder(cronOrder))
+      return { searched, payment: evidence.kind === "approved" ? evidence.approved[0] : null }
+    },
   )
   assert.deepEqual(found.searched, [`order:${NEW_REFERENCE}`])
   assert.equal(found.payment?.id, 1001)

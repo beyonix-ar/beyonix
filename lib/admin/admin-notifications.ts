@@ -24,10 +24,15 @@ import {
 } from "@/lib/orders/admin-order-visibility"
 import { isClaimVisibleForMode } from "@/lib/orders/claim-visibility"
 import {
+  getOpenPaymentIncidents,
+  isUnconfirmedPaymentIncident,
+} from "@/lib/orders/payment-incidents"
+import {
   buildCancellationNotification,
   buildClaimNotification,
   buildCustomerCancellationNotification,
   buildOrderWorkNotifications,
+  buildPaymentIncidentsUnavailableNotification,
   claimNeedsAdminAttention,
   dedupeNotifications,
   formatOrderId,
@@ -219,8 +224,20 @@ async function getOrderLastSeenAt(adminId: string) {
   return typeof data?.last_seen_at === "string" ? data.last_seen_at : null
 }
 
-function isOrderVisible(order: SupabasePedido) {
-  return isAdminOrderVisible(order)
+/**
+ * Un pedido de Mercado Pago con pago aprobado sin confirmar sigue fuera del
+ * circuito operativo (admin_visible_at null), pero su alerta tiene que llegar
+ * a la campana de Admin y Super Admin.
+ */
+function isOrderVisible(order: SupabasePedido, financialAlerts: boolean) {
+  return (
+    isAdminOrderVisible(order) ||
+    (financialAlerts && hasOpenUnconfirmedPaymentIncident(order))
+  )
+}
+
+function hasOpenUnconfirmedPaymentIncident(order: SupabasePedido) {
+  return getOpenPaymentIncidents(order.order_audit_events, order).some(isUnconfirmedPaymentIncident)
 }
 
 function isPaymentReceived(order: {
@@ -343,7 +360,130 @@ async function getCreditAdminNotifications() {
     })
   }
 
+  notifications.push(...(await getCreditTopupIncidentNotifications()))
+  notifications.push(...(await getUnverifiableCancelledOrderNotifications()))
+
   return notifications
+}
+
+/**
+ * Pedidos de Mercado Pago cancelados que la conciliación posterior no pudo
+ * verificar (fuera de la ventana de búsqueda o sin resultado concluyente
+ * dentro del horizonte): un aviso agrupado para revisión manual.
+ */
+async function getUnverifiableCancelledOrderNotifications(): Promise<AdminNotification[]> {
+  const { data, error, count } = await supabase
+    .from("mercadopago_cancelled_order_reconciliation")
+    .select("order_id, unverifiable_at", { count: "exact" })
+    // Revisado por Admin (en este episodio): deja de ser alerta.
+    .eq("review_pending", true)
+    .order("unverifiable_at", { ascending: false })
+    .limit(10)
+
+  if (error) {
+    console.warn("ADMIN_CANCELLED_ORDER_RECONCILIATION_LOAD_ERROR", getSupabaseErrorDetails(error))
+    return [{
+      id: "mp-cancelled-orders-reconciliation:unavailable",
+      type: "payment",
+      eventKey: "mp-cancelled-orders-reconciliation:unavailable",
+      eventAt: new Date().toISOString(),
+      title: "No se pudo verificar la conciliación de pedidos cancelados",
+      body: "Revisá los pedidos cancelados de Mercado Pago antes de darlos por conciliados.",
+      actionLabel: "Revisar pedidos",
+      actionUrl: ADMIN_ROUTES.pedidos,
+      isRead: false,
+      kind: "action",
+    }]
+  }
+
+  const rows = (data ?? []) as Array<{ order_id: number; unverifiable_at: string }>
+  if (rows.length === 0) return []
+  const total = count ?? rows.length
+  return [{
+    id: "mp-cancelled-orders-reconciliation:unverifiable",
+    type: "payment",
+    eventKey: `mp-cancelled-orders-reconciliation:unverifiable:${rows[0].order_id}:${total}`,
+    eventAt: String(rows[0].unverifiable_at),
+    title: total === 1
+      ? "1 pedido cancelado sin conciliar con Mercado Pago"
+      : `${total} pedidos cancelados sin conciliar con Mercado Pago`,
+    body: `Revisá en Mercado Pago si hubo pagos aprobados: ${rows.map((row) => formatOrderId(row.order_id)).join(", ")}${total > rows.length ? "…" : ""}`,
+    actionLabel: total === 1 ? "Revisar pedido" : "Revisar pedidos",
+    actionUrl: total === 1 ? `${ADMIN_ROUTES.pedidos}/${rows[0].order_id}?tab=pago` : ADMIN_ROUTES.pedidos,
+    isRead: false,
+    kind: "action",
+  }]
+}
+
+type CustomerCreditTopupIncidentRow = {
+  id: number
+  topup_id: string
+  user_id: string
+  reason: "additional_approved_payment" | "approved_payment_not_credited" | "verification_pending"
+  payment_id: string | null
+  detected_at: string
+  reviewed_at: string | null
+  reopened_at?: string | null
+}
+
+const CREDIT_TOPUP_INCIDENT_TITLES: Record<CustomerCreditTopupIncidentRow["reason"], string> = {
+  additional_approved_payment: "Pago adicional aprobado en una carga de saldo",
+  approved_payment_not_credited: "Pago aprobado de carga de saldo sin acreditar",
+  verification_pending: "Carga de saldo sin conciliar con Mercado Pago",
+}
+
+/**
+ * Incidencias abiertas de cargas de saldo de Mercado Pago (conciliación del
+ * cron y webhook). Si no pueden leerse, se avisa en lugar de mostrar un cero
+ * que parezca verificado.
+ */
+async function getCreditTopupIncidentNotifications(): Promise<AdminNotification[]> {
+  const { data, error } = await supabase
+    .from("customer_credit_topup_payment_incidents")
+    .select("id, topup_id, user_id, reason, payment_id, detected_at, reviewed_at, reopened_at")
+    .is("resolved_at", null)
+    // Una verificación revisada deja de ser alerta; una obligación (pago
+    // cobrado sin acreditar) sigue hasta resolverse con evidencia.
+    .or("reviewed_at.is.null,reason.neq.verification_pending")
+    .order("detected_at", { ascending: false })
+    .limit(60)
+
+  if (error) {
+    console.warn("ADMIN_CREDIT_TOPUP_INCIDENTS_LOAD_ERROR", getSupabaseErrorDetails(error))
+    const now = new Date().toISOString()
+    return [{
+      id: "balance-topup-incidents:unavailable",
+      type: "payment",
+      eventKey: "balance-topup-incidents:unavailable",
+      eventAt: now,
+      title: "No se pudieron verificar las incidencias de cargas de saldo",
+      body: "Revisá las cargas de saldo de Mercado Pago antes de darlas por conciliadas.",
+      actionLabel: "Revisar en Clientes",
+      actionUrl: ADMIN_ROUTES.clientes,
+      isRead: false,
+      kind: "action",
+    }]
+  }
+
+  const rows = (data ?? []) as CustomerCreditTopupIncidentRow[]
+  const profiles = await loadCreditProfiles(rows.map((row) => row.user_id))
+  return rows.map((row) => ({
+    id: `balance-topup-incident:${row.id}`,
+    type: "payment",
+    // Reabierta (se anuló el crédito que la resolvía): episodio nuevo, vuelve como no leída.
+    eventKey: `balance-topup-incident:${row.id}${row.reopened_at ? `:reopened:${row.reopened_at}` : ""}`,
+    eventAt: String(row.reopened_at ?? row.detected_at),
+    title: CREDIT_TOPUP_INCIDENT_TITLES[row.reason],
+    body: `${formatProfileDetails(profiles.get(row.user_id))}${row.payment_id ? ` · Pago ${row.payment_id}` : ""} · ${row.reopened_at
+      ? "Reabierta: se anuló el crédito de saldo que la resolvía; falta resolverla con evidencia vigente"
+      : row.reviewed_at
+        ? "Revisada: falta resolverla con evidencia (acreditación o reintegro)"
+        : "Revisá el pago en Mercado Pago antes de acreditar o reintegrar manualmente"}`,
+    actionLabel: "Revisar en Clientes",
+    actionUrl: `${ADMIN_ROUTES.clientes}#topup-incident-${row.id}`,
+    isRead: false,
+    kind: "action",
+  }))
 }
 
 type MercadoLibreReturnNotificationRow = {
@@ -720,7 +860,7 @@ export async function getAdminNotifications(): Promise<AdminNotificationSummary>
       financialAlerts ? getInventoryIntegrityNotifications() : Promise.resolve([]),
     ])
 
-    const orders = pedidos.pedidos.filter(isOrderVisible)
+    const orders = pedidos.pedidos.filter((order) => isOrderVisible(order, financialAlerts))
     const orderIds = new Set(orders.map((order) => Number(order.id)))
     const rawClaims = orders.flatMap((order) =>
       (order.order_claims ?? []).map((claim) => ({
@@ -747,6 +887,11 @@ export async function getAdminNotifications(): Promise<AdminNotificationSummary>
     notifications.push(...creditNotifications)
     notifications.push(...mercadoLibreReturnNotifications)
     notifications.push(...inventoryIntegrityNotifications)
+    // Estado de las alertas de pago sin confirmar DESCONOCIDO: aviso visible
+    // en lugar de un cero que parezca confirmado (sólo Admin/Super Admin).
+    if (financialAlerts && pedidos.paymentIncidentsStatus === "unavailable") {
+      notifications.push(buildPaymentIncidentsUnavailableNotification(new Date().toISOString()))
+    }
 
     for (const order of orders) {
       const orderId = Number(order.id)
@@ -796,7 +941,13 @@ export async function getAdminNotifications(): Promise<AdminNotificationSummary>
 
       // Factura y despacho: sólo cuando requieren a una persona (misma fuente
       // que el contador del pedido). La facturación automática no avisa.
-      notifications.push(...buildOrderWorkNotifications(order))
+      // El pago aprobado sin confirmar es una alerta financiera: sólo Admin y
+      // Super Admin (igual que el panel de incidentes del pedido).
+      notifications.push(
+        ...buildOrderWorkNotifications(order).filter(
+          (notification) => financialAlerts || notification.eventKey !== `payment:payment_unconfirmed:${orderId}`,
+        ),
+      )
 
       const cancellationNotification = buildCancellationNotification(order)
       if (cancellationNotification) notifications.push(cancellationNotification)

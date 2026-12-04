@@ -15,6 +15,13 @@ export interface MercadoPagoOrderPaymentRow {
 export type MercadoPagoOrderPaymentResult =
   | { kind: "confirmed"; confirmedAmount: number }
   | { kind: "duplicate" }
+  /**
+   * La confirmación condicional no afectó ninguna fila: el pedido cambió
+   * entre la lectura y el UPDATE (cancelación del cron, reemplazo de
+   * checkout, otro webhook). NO es un duplicado: quien llama debe releer el
+   * pedido y decidir con su estado efectivo.
+   */
+  | { kind: "state_changed" }
   | {
       kind: "amount_mismatch"
       expectedAmount: number
@@ -260,5 +267,5 @@ export async function processApprovedMercadoPagoOrderPayment(
 
   return confirmed
     ? { kind: "confirmed", confirmedAmount }
-    : { kind: "duplicate" }
+    : { kind: "state_changed" }
 }

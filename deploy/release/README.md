@@ -153,17 +153,24 @@ código igual al commit registrado, dependencias (`next`, `sharp`), `.env.local`
 del build iguales a su manifest. Las releases creadas antes de este sistema se validan con el
 manifest de su `incoming-*`. Si la versión destino no responde, vuelve a la que estaba.
 
-El rollback es **sólo de código**: si entre las dos versiones se aplicó una migración que la
-anterior no tolera, hay que evaluar el caso.
+El rollback es **sólo de código**. **Piso de rollback**: `deploy/release/ROLLBACK_FLOOR` (versionado)
+declara la migración mínima que debe contener cualquier versión a la que se vuelva. `-Rollback` y la
+recuperación automática de la activación se niegan (código 6, `ROLLBACK_RECHAZADO_PISO` /
+`FALLIDA_SIN_ROLLBACK_SEGURO`) a activar un commit sin esa migración; en la activación fallida se
+reintenta la versión nueva en lugar de volver a la anterior. Contingencia: mantenimiento + corrección
+hacia adelante (ver `rollout-20261203-mercadopago-financiero/README.md`). Un piso ilegible falla
+cerrado. Al publicar una migración que la versión anterior no tolera, subir el piso a esa versión.
 
 **Versión original del VPS** (`~/apps/beyonix`, 5313422, sin `.release-info`): no se acepta con
 `-Rollback`. Se recupera con el mecanismo previo, que además devuelve PM2 a su directorio original:
 `ssh … 'bash -s -- --restore-original-pm2' < Documentos\BEYONIX-backups\_tools\vps-release\release-rollback.sh`.
-Ojo: ese código es anterior a migraciones ya aplicadas.
+Ojo: ese código es anterior a migraciones ya aplicadas y está por debajo del piso: no usarlo.
 
-Sin la PC, desde el VPS:
+Sin la PC, desde el VPS (el comando manual no controla el piso: comprobarlo antes; sin salida = NO volver):
 
 ```bash
+git -C ~/apps/beyonix-releases/<release-anterior> ls-tree --name-only HEAD supabase/migrations/ \
+  | grep "/$(tr -d '\r' < ~/apps/beyonix-current/deploy/release/ROLLBACK_FLOOR)_"
 tail -n 3 ~/apps/beyonix-releases/.deploy-history
 ln -sfn /home/beyonix/apps/beyonix-releases/<release-anterior> ~/apps/beyonix-current.tmp \
   && mv -T ~/apps/beyonix-current.tmp ~/apps/beyonix-current && pm2 restart beyonix && pm2 save
@@ -219,6 +226,7 @@ Lo que **no** es una release y también ocupa espacio (no se limpia automáticam
 ```bash
 bash deploy/release/tests/run-local-tests.sh       # PC: argumentos, migraciones, timeout, bloqueo, red, entorno, aprobaciones, espacio
 bash deploy/release/tests/run-cleanup-tests.sh     # PC o Linux: política de limpieza, bloqueos, fallos (sandbox en /tmp)
+bash deploy/release/tests/run-rollback-floor-tests.sh  # PC o Linux: piso de rollback en switch/rollback (sandbox en /tmp)
 # VPS, en un sandbox aislado de /tmp (pm2 y curl falsos; no toca la tienda ni el PM2 real):
 tar -C deploy/release -c remote-lib.sh remote-switch.sh remote-rollback.sh remote-status.sh remote-assemble.sh tests/run-vps-sandbox-tests.sh \
   | ssh -i ~/.ssh/beyonix_donweb_trabajo -o IdentitiesOnly=yes -p 5799 beyonix@168.181.186.203 \

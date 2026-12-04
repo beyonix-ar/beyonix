@@ -28,7 +28,8 @@ test.after(() => {
 // checkout fue abandonado antes de pagar.
 function stubNoMercadoPagoPaymentFound() {
   globalThis.fetch = (async () =>
-    new Response(JSON.stringify({ results: [] }), {
+    // Contrato real de /v1/payments/search: siempre informa paging.total.
+    new Response(JSON.stringify({ results: [], paging: { total: 0, limit: 50, offset: 0 } }), {
       status: 200,
       headers: { "content-type": "application/json" },
     })) as typeof fetch
@@ -36,6 +37,7 @@ function stubNoMercadoPagoPaymentFound() {
 
 interface FakeOrderRow {
   id: number
+  created_at?: string | null
   estado: string
   payment_status: string | null
   financial_status: string | null
@@ -119,6 +121,27 @@ function createFakeAdmin(seedOrders: FakeOrderRow[]) {
       }
       throw new Error(`tabla inesperada en el mock: ${table}`)
     },
+    async rpc(name: string, args: Record<string, unknown> = {}) {
+      if (name === "open_unconfirmed_payment_incidents") return { data: [], error: null }
+      if (name === "recover_mercadopago_checkout_restitutions") return { data: [], error: null }
+      if (name === "cancel_mercadopago_checkout_with_restitution") {
+        // Mismas condiciones que la RPC real (verificadas con PostgreSQL en
+        // lib/mercadopago/checkout-cancellation-restitution-db.test.mjs): la
+        // base re-chequea Andreani y el estado en el mismo instante de la baja.
+        const row = seedOrders.find((candidate) => candidate.id === args.p_order_id)
+        const eligible = Boolean(row) &&
+          row!.estado === "pendiente" &&
+          row!.financial_status === "pending_payment" &&
+          [null, "failed", "rejected"].includes(row!.andreani_creation_status) &&
+          !String(row!.andreani_envio_id ?? "").trim()
+        if (eligible) {
+          Object.assign(row!, { estado: "cancelado", financial_status: "cancelled", payment_status: args.p_payment_status })
+          auditEvents.push({ order_id: row!.id, action: args.p_audit_action, metadata: args.p_audit_metadata })
+        }
+        return { data: [{ cancelled: eligible, credit_restored: 0, credit_movement_id: null, credit_deferred: false, benefit_restored: false }], error: null }
+      }
+      throw new Error(`RPC inesperada en el mock: ${name}`)
+    },
   }
 
   return { admin, auditEvents, seedOrders }
@@ -126,6 +149,7 @@ function createFakeAdmin(seedOrders: FakeOrderRow[]) {
 
 function baseOrder(overrides: Partial<FakeOrderRow> & { id: number }): FakeOrderRow {
   return {
+    created_at: new Date(Date.now() - 2 * 60 * 60 * 1000).toISOString(),
     estado: "pendiente",
     payment_status: "pendiente_comprobante",
     financial_status: "pending_payment",

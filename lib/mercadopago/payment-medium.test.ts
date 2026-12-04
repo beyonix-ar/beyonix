@@ -73,7 +73,7 @@ test("órdenes previas al modelo o datos incompletos: se registra lo que haya, s
 const webhook = readFileSync(new URL("../../app/api/mercadopago/webhook/route.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n")
 
 test("D. el webhook persiste el medio real: payment_type_id (tipo) y, en el snapshot, marca, cuotas, modalidad y coincidencia", () => {
-  assert.match(webhook, /pricing_snapshot"\)/, "lee la modalidad elegida de la orden")
+  assert.match(webhook, /, pricing_snapshot"/, "lee la modalidad elegida de la orden")
   assert.match(webhook, /getMercadoPagoPaymentMedium\(\s*payment,\s*orderRow\.pricing_snapshot\?\.mercadoPagoModality,\s*\)/)
   assert.match(webhook, /payment_method_id: "mercadopago",/, "el medio a nivel BEYONIX no cambia")
   assert.match(webhook, /payment_type_id: paymentMedium\.payment_type_id,/)

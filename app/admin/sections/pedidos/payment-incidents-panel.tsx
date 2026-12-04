@@ -6,11 +6,18 @@ import { AlertTriangle, CheckCircle2, RefreshCw } from "lucide-react"
 import {
   PAYMENT_INCIDENT_LABELS,
   PAYMENT_INCIDENT_RESOLUTION_LABELS,
+  UNCONFIRMED_PAYMENT_ALERT_MESSAGE,
+  UNCONFIRMED_PAYMENT_MISMATCH_MESSAGE,
   getPaymentIncidents,
+  isUnconfirmedPaymentIncident,
+  isUnconfirmedPaymentIncidentSettled,
+  isUnconfirmedPaymentMismatch,
   type PaymentIncidentAction,
   type PaymentIncidentResolution,
 } from "@/lib/orders/payment-incidents"
+import { getPaymentTypeLabel } from "@/lib/payments/payment-method-logos"
 import { notifyOrderNotificationsChanged } from "@/lib/admin/order-notifications"
+import { formatPrice } from "../productos/helpers"
 import { supabase } from "@/lib/supabase/client"
 import type { SupabaseOrderAuditEvent, SupabasePedido } from "@/lib/supabase/types"
 import { AdminButton, AdminModal, AdminSecondaryButton, AdminTextarea } from "../../components/admin-controls"
@@ -24,6 +31,18 @@ function formatDateTime(value?: string | null) {
     timeStyle: "short",
     timeZone: "America/Argentina/Buenos_Aires",
   }).format(date)
+}
+
+/** Importe y medio que informó Mercado Pago para un pago aprobado sin confirmar. */
+function getUnconfirmedPaymentDetails(metadata: SupabaseOrderAuditEvent["metadata"]) {
+  const amount = typeof metadata?.amount === "number" ? metadata.amount : null
+  const expectedAmount = typeof metadata?.expectedAmount === "number" ? metadata.expectedAmount : null
+  const paymentTypeId = typeof metadata?.paymentTypeId === "string" ? metadata.paymentTypeId : null
+  return [
+    amount !== null ? `Importe informado: ${formatPrice(amount)}` : "",
+    expectedAmount !== null && expectedAmount !== amount ? `Importe del pedido: ${formatPrice(expectedAmount)}` : "",
+    paymentTypeId ? `Medio: ${getPaymentTypeLabel(paymentTypeId)}` : "",
+  ].filter(Boolean).join(" · ")
 }
 
 /**
@@ -94,11 +113,21 @@ export function PaymentIncidentsPanel({
       <ul className="mt-2 space-y-2">
         {incidents.map((event) => {
           const resolved = event.audit_resolution
-          const label = PAYMENT_INCIDENT_LABELS[event.action as PaymentIncidentAction]
+          const unconfirmed = isUnconfirmedPaymentIncident(event)
+          // Pago sin confirmar que el pedido ya confirmó con ese mismo pago:
+          // queda en el historial, pero no requiere acción.
+          const settled = !resolved && isUnconfirmedPaymentIncidentSettled(event, pedido)
+          const label = unconfirmed && isUnconfirmedPaymentMismatch(event)
+            ? "Pago aprobado que no coincide con el pedido"
+            : PAYMENT_INCIDENT_LABELS[event.action as PaymentIncidentAction]
+          const pendingDetail = unconfirmed
+            ? ` · ${isUnconfirmedPaymentMismatch(event) ? UNCONFIRMED_PAYMENT_MISMATCH_MESSAGE : UNCONFIRMED_PAYMENT_ALERT_MESSAGE}`
+            : " · Requiere revisión: confirmá en Mercado Pago si el dinero salió por fuera de BEYONIX."
+          const paymentDetails = unconfirmed ? getUnconfirmedPaymentDetails(event.metadata) : ""
           return (
             <li key={event.id} className="flex flex-col gap-2 rounded-lg border border-[var(--admin-border-soft)] p-2.5 sm:flex-row sm:items-center sm:justify-between">
               <div className="flex min-w-0 items-start gap-2">
-                {resolved ? (
+                {resolved || settled ? (
                   <CheckCircle2 className="mt-0.5 size-4 shrink-0 text-emerald-400" aria-hidden="true" />
                 ) : (
                   <AlertTriangle className="mt-0.5 size-4 shrink-0 text-amber-400" aria-hidden="true" />
@@ -109,11 +138,16 @@ export function PaymentIncidentsPanel({
                     {formatDateTime(event.created_at)}
                     {resolved
                       ? ` · ${PAYMENT_INCIDENT_RESOLUTION_LABELS[resolved.resolution as PaymentIncidentResolution] ?? resolved.resolution}${resolved.resolved_at ? ` el ${formatDateTime(resolved.resolved_at)}` : ""}${resolved.resolved_by_email ? ` por ${resolved.resolved_by_email}` : ""}: ${resolved.note ?? ""}`
-                      : " · Requiere revisión: confirmá en Mercado Pago si el dinero salió por fuera de BEYONIX."}
+                      : settled
+                        ? ` · Pago confirmado${pedido.payment_confirmed_at ? ` el ${formatDateTime(pedido.payment_confirmed_at)}` : ""}.`
+                        : pendingDetail}
                   </p>
+                  {paymentDetails && !resolved && !settled && (
+                    <p className="mt-0.5 text-xs text-[var(--admin-text-soft)]">{paymentDetails}</p>
+                  )}
                 </div>
               </div>
-              {!resolved && (
+              {!resolved && !settled && (
                 <div className="flex shrink-0 flex-wrap gap-2">
                   <AdminSecondaryButton size="sm" disabled={busy} onClick={() => { setNote(""); setError(""); setResolving({ event, resolution: "false_positive" }) }}>
                     Marcar como falso positivo

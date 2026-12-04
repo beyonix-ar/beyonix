@@ -94,7 +94,7 @@ test("repetir un webhook confirmado no repite la confirmación", async () => {
   assert.equal(confirmations, 1)
 })
 
-test("una carrera perdida se trata como webhook duplicado", async () => {
+test("una carrera perdida (cero filas) NUNCA se trata como duplicado: se informa state_changed", async () => {
   let sideEffects = 0
   const result = await processApprovedMercadoPagoOrderPayment(
     {
@@ -113,7 +113,7 @@ test("una carrera perdida se trata como webhook duplicado", async () => {
 
   if (result.kind === "confirmed") sideEffects += 1
 
-  assert.equal(result.kind, "duplicate")
+  assert.equal(result.kind, "state_changed")
   assert.equal(sideEffects, 0)
 })
 
@@ -177,47 +177,50 @@ test("el constraint de admin_visible_at acepta los tres estados de conflicto pos
 })
 
 test("un reintegro/contracargo notificado DESPUÉS de confirmado no se descarta en silencio", () => {
-  // .replace normaliza CRLF -> LF: en checkouts Windows este archivo tiene
-  // terminadores \r\n, y los regex/indexOf de estos tests están escritos
-  // contra \n (tanto por matches literales como por límites de cuantificador
-  // tipo {0,200}, que con \r\n de más se corren de rango).
+  // .replace normaliza CRLF -> LF (checkouts Windows).
   const webhook = readFileSync(
     new URL("../../app/api/mercadopago/webhook/route.ts", import.meta.url),
     "utf8",
   ).replace(/\r\n/g, "\n")
+  // Procesamiento común con la conciliación periódica (sin webhook).
+  const reversal = readFileSync(new URL("./post-confirmation-reversal.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n")
+  const migration = readFileSync(
+    new URL("../../supabase/migrations/20261203155000_mercadopago_confirmed_payment_reversal_reconciliation.sql", import.meta.url),
+    "utf8",
+  ).replace(/\r\n/g, "\n")
 
-  // El branch de reverso post-confirmación vive DENTRO del "ya confirmado",
-  // así que nunca puede faltar el chequeo de pertenencia contra el
-  // payment_id ya persistido -- sin él, un contracargo de un pago distinto
-  // que comparta external_reference podría marcar el pedido equivocado.
-  assert.match(webhook, /const samePayment = orderRow\.payment_id === String\(payment\.id\)/)
-  assert.match(
-    webhook,
-    /samePayment &&\s*\n\s*POST_CONFIRMATION_REVERSAL_STATUSES\.has\(payment\.status\)/,
+  // El branch "ya confirmado" del webhook procesa la reversión; nunca la
+  // descarta como duplicado.
+  const branchStart = webhook.indexOf("if (isMercadoPagoOrderAlreadyConfirmed(orderRow)) {")
+  const confirmedBranch = webhook.slice(
+    branchStart,
+    webhook.indexOf("return NextResponse.json({ ok: true, duplicated: true })", branchStart),
   )
-  // Idempotente: un mismo reverso notificado dos veces no debe volver a
-  // auditar ni a "actualizar" nada la segunda vez.
-  assert.match(webhook, /\.neq\("payment_status", payment\.status\)/)
+  assert.match(confirmedBranch, /await processMercadoPagoPostConfirmationReversal\(supabase, orderRow, payment, \{/)
+  // Pertenencia contra el payment_id ya persistido -- sin él, un contracargo
+  // de un pago distinto que comparta external_reference podría marcar el
+  // pedido equivocado. La base lo vuelve a exigir con la fila bloqueada.
+  assert.match(reversal, /if \(order\.payment_id !== paymentId\) return \{ kind: "other_payment" \}/)
+  assert.match(
+    reversal,
+    /POST_CONFIRMATION_REVERSAL_STATUSES\.has\(payment\.status\) && order\.payment_status !== payment\.status/,
+  )
+  assert.match(migration, /or v_order\.payment_id is distinct from btrim\(p_payment_id\)[\s\S]*?return 'payment_mismatch';/)
+  // Idempotente: un mismo reverso notificado dos veces no vuelve a auditar ni
+  // a "actualizar" nada la segunda vez (fila bloqueada + comparación).
+  assert.match(migration, /where id = p_order_id for update;[\s\S]*?if v_order\.payment_status is not distinct from p_payment_status then\s*\n\s*return 'already_recorded';/)
   // Nunca toca stock/saldo/envío automáticamente -- requiere resolución
   // manual, igual que approved_stock_conflict.
-  assert.doesNotMatch(
-    webhook,
-    /POST_CONFIRMATION_REVERSAL_STATUSES[\s\S]{0,600}reverseCustomerCreditForOrder/,
-  )
+  assert.doesNotMatch(reversal, /reverseCustomerCreditForOrder|financial_status:|estado:/)
+  assert.match(migration, /update public\.ordenes set payment_status = p_payment_status where id = p_order_id;/)
+  assert.equal(migration.match(/update public\.ordenes/g)?.length, 1, "la única escritura sobre ordenes es payment_status")
 })
 
 test("refunded y charged_back quedan modelados como reversos post-confirmación, no como estados de pre-aprobación", () => {
-  // .replace normaliza CRLF -> LF: en checkouts Windows este archivo tiene
-  // terminadores \r\n, y los regex/indexOf de estos tests están escritos
-  // contra \n (tanto por matches literales como por límites de cuantificador
-  // tipo {0,200}, que con \r\n de más se corren de rango).
-  const webhook = readFileSync(
-    new URL("../../app/api/mercadopago/webhook/route.ts", import.meta.url),
-    "utf8",
-  ).replace(/\r\n/g, "\n")
+  const reversal = readFileSync(new URL("./post-confirmation-reversal.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n")
 
   assert.match(
-    webhook,
+    reversal,
     /POST_CONFIRMATION_REVERSAL_STATUSES = new Set\(\["refunded", "charged_back"\]\)/,
   )
 })
@@ -299,12 +302,16 @@ test("un payment aprobado sobre una orden YA CANCELADA no la confirma (P1 pago t
   assert.match(guardBlock, /\.eq\("estado", "cancelado"\)/)
 
   // Idempotente ante reentregas del mismo webhook: no vuelve a auditar ni a
-  // loggear una segunda vez el mismo pago ya registrado.
+  // loggear una segunda vez el mismo pago ya registrado. neq nunca matchea
+  // NULL en SQL, por eso el filtro acepta también payment_status nulo.
   assert.match(
     guardBlock,
-    /\.neq\("payment_status", MERCADOPAGO_APPROVED_AFTER_CANCELLATION_STATUS\)/,
+    /\.or\(`payment_status\.is\.null,payment_status\.neq\.\$\{MERCADOPAGO_APPROVED_AFTER_CANCELLATION_STATUS\}`\)/,
   )
-  assert.match(guardBlock, /if \(lateUpdatedOrder\)/)
+  // Cero filas nunca se da por registrado: se relee el pedido.
+  assert.match(guardBlock, /if \(!lateUpdatedOrder\) return ORDER_STATE_CHANGED/)
+  // Cada aprobado deja además su incidencia durable.
+  assert.match(guardBlock, /recordUnconfirmedApproval\(orderRow, "order_cancelled_before_confirmation"\)/)
 
   // Queda auditado (order_audit_events) y logueado -- nunca en silencio.
   assert.match(guardBlock, /appendOrderAuditEvent/)

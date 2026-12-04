@@ -9,6 +9,7 @@ import { LegacyCreditNotePanel } from "./legacy-credit-note-panel"
 import { OrderArchivePanel } from "./order-archive-panel"
 import { OrderTestClassificationPanel } from "./order-test-classification-panel"
 import { PaymentIncidentsPanel } from "./payment-incidents-panel"
+import { CancelledOrderReconciliationPanel } from "./cancelled-order-reconciliation-panel"
 import { OrderDispatchStatus } from "./order-dispatch-status"
 import { LocalDeliveryOrderCard } from "./local-delivery-order-card"
 import { isLocalDeliveryOrder, LOCAL_DELIVERY_NAME } from "@/lib/shipping/local-delivery"
@@ -888,6 +889,7 @@ function getExecutiveOrderStatus(pedido: SupabasePedido): AdminOrderStatusPresen
 const RECOMMENDED_ACTION_DESCRIPTIONS: Record<AdminPendingOrderActionKind, string> = {
   payment_review: "El cliente subió un comprobante y falta confirmar o rechazar el pago.",
   payment_conflict: "Hay un pago cobrado que no se pudo confirmar.",
+  payment_unconfirmed: "Mercado Pago informa un pago aprobado que BEYONIX todavía no confirmó. Revisalo antes de realizar otras operaciones.",
   payment_incident: "Mercado Pago informó un reintegro o contracargo que no inició BEYONIX.",
   legacy_credit_note: "El pedido se reintegró antes de facturarse y falta la nota de crédito.",
   cancellation_request: "El cliente pidió cancelar la compra.",
@@ -5077,6 +5079,10 @@ function PedidoDetailModal({
 
           {activeView === "pago" && capabilities.canManageFinancials && (
             <PaymentIncidentsPanel pedido={pedido} onUpdated={onRefundUpdated} />
+          )}
+
+          {activeView === "pago" && capabilities.canManageFinancials && (
+            <CancelledOrderReconciliationPanel pedido={pedido} />
           )}
 
           {activeView === "pago" && capabilities.canManageFinancials && (() => {

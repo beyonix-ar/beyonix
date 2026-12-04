@@ -40,6 +40,8 @@ const LOCAL_DELIVERY_MIGRATIONS = [
   "supabase/migrations/20261103120000_local_delivery_parcels_labels.sql",
   "supabase/migrations/20261103130000_local_delivery_in_transit_parcels_guard.sql",
 ]
+/** P1 n.º 4: misma cancelación forzada + restitución de saldo; los flujos de despacho no cambian. */
+const SUPER_ADMIN_CREDIT_RESTITUTION_MIGRATION = "supabase/migrations/20261202130000_super_admin_cancel_order_credit_restitution.sql"
 
 /** legacy: hasta 20261017110000, donde imprimir la etiqueta identificaba el pedido. */
 async function setup(options: { legacy?: boolean } = {}) {
@@ -76,6 +78,7 @@ async function setup(options: { legacy?: boolean } = {}) {
     await db.exec(read(LABEL_SCAN_MIGRATION))
     // Envío BEYONIX en Despachos: Andreani tiene que seguir funcionando igual.
     for (const file of LOCAL_DELIVERY_MIGRATIONS) await db.exec(read(file))
+    await db.exec(read(SUPER_ADMIN_CREDIT_RESTITUTION_MIGRATION))
   }
   return db
 }

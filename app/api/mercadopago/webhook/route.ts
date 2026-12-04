@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto"
+
 import { NextResponse } from "next/server"
 import { safeErrorMetadata } from "@/lib/security/safe-error"
 
@@ -20,14 +22,22 @@ import {
 } from "@/lib/mercadopago/order-payment"
 import { parseMercadoPagoExternalReference } from "@/lib/mercadopago/order-reference"
 import {
-  auditMercadoPagoRefundsForOrder,
-  recordMercadoPagoChargebackIncident,
-} from "@/lib/mercadopago/refund-incidents"
-import { hasMercadoPagoRefundSignal } from "@/lib/mercadopago/refund-origin"
+  recordApprovedPaymentWithoutConfirmation,
+  type UnconfirmedPaymentReason,
+} from "@/lib/mercadopago/unconfirmed-payment-alert"
+import { processMercadoPagoPostConfirmationReversal } from "@/lib/mercadopago/post-confirmation-reversal"
 import {
   claimMercadoPagoWebhookDelivery,
   releaseMercadoPagoWebhookDelivery,
 } from "@/lib/mercadopago/webhook-replay"
+import {
+  getPaymentIdTail,
+  logMercadoPagoWebhookError,
+  logMercadoPagoWebhookRejection,
+  MercadoPagoWebhookStageError,
+  type MercadoPagoWebhookReferenceKind,
+  type MercadoPagoWebhookStage,
+} from "@/lib/mercadopago/webhook-log"
 import { validateMercadoPagoWebhookSignature } from "@/lib/mercadopago/webhook-signature"
 import { getMercadoPagoPaymentMedium } from "@/lib/mercadopago/payment-medium"
 import { appendOrderAuditEvent } from "@/lib/orders/order-audit"
@@ -50,20 +60,24 @@ interface OrderRow {
   payment_method_id?: string | null
   payment_id?: string | null
   payment_status?: string | null
+  payment_confirmed_amount?: number | null
   pricing_snapshot?: { mercadoPagoModality?: string | null } | null
   shipping_provider?: string | null
   envio_proveedor?: string | null
 }
 
+const WEBHOOK_ORDER_COLUMNS =
+  "id, created_at, estado, total, external_amount_due, credit_balance_used, cliente_email, cliente_nombre, financial_status, payment_method_id, payment_id, payment_status, payment_confirmed_amount, mercadopago_checkout_fingerprint, mercadopago_reference, mercadopago_reference_assigned_at, shipping_provider, envio_proveedor, pricing_snapshot"
+
+/** La transición condicional no aplicó: el pedido cambió entre la lectura y el UPDATE. */
+const ORDER_STATE_CHANGED = Symbol("order_state_changed")
+
 /**
- * Estados que Mercado Pago notifica DESPUÉS de que un pago ya fue aprobado y
- * confirmado -- nunca en la aprobación original. Sin esto, cualquier webhook
- * posterior a la confirmación caía en el "ya confirmado -> duplicado" de
- * abajo y una notificación real de reintegro/contracargo se descartaba en
- * silencio (la UI de Admin ya tiene label/tono para "charged_back" -- nunca
- * llegaba a setearse).
+ * Relecturas por entrega: cubren una carrera (cron, reemplazo u otro webhook)
+ * y su consecuencia inmediata; si el pedido sigue cambiando, queda como
+ * incidencia y Mercado Pago reintenta más tarde.
  */
-const POST_CONFIRMATION_REVERSAL_STATUSES = new Set(["refunded", "charged_back"])
+const MAX_ORDER_SETTLEMENT_ATTEMPTS = 3
 
 function getPaymentId(url: URL, body: unknown) {
   const topic = url.searchParams.get("topic") || url.searchParams.get("type")
@@ -95,10 +109,20 @@ function getPaymentId(url: URL, body: unknown) {
 
 async function handleWebhook(request: Request) {
   let replayClaim: string | null = null
+  // Sólo para el registro estructurado (lib/mercadopago/webhook-log.ts):
+  // la etapa avanza junto al procesamiento y nunca cambia una respuesta.
+  const correlationId = randomUUID()
+  let stage: MercadoPagoWebhookStage = "configuration"
+  let loggedPaymentId: string | null = null
+  let referenceKind: MercadoPagoWebhookReferenceKind = "unknown"
 
   try {
     const webhookSecret = process.env.MERCADOPAGO_WEBHOOK_SECRET
     if (!webhookSecret?.trim()) {
+      logMercadoPagoWebhookRejection(
+        { category: "webhook_not_configured", recoverability: "recoverable" },
+        { correlationId, stage, httpStatus: 503 },
+      )
       return NextResponse.json(
         { error: "Webhook de Mercado Pago no configurado." },
         { status: 503 },
@@ -120,6 +144,8 @@ async function handleWebhook(request: Request) {
       return NextResponse.json({ ok: true })
     }
 
+    loggedPaymentId = paymentId
+    stage = "signature"
     const signatureValidation = validateMercadoPagoWebhookSignature(
       request,
       paymentId,
@@ -127,6 +153,11 @@ async function handleWebhook(request: Request) {
     )
 
     if (!signatureValidation.valid || !signatureValidation.requestId) {
+      // Firma alterada o secreto desactualizado: sin revisar no se distingue.
+      logMercadoPagoWebhookRejection(
+        { category: "invalid_signature", recoverability: "indeterminate" },
+        { correlationId, stage, httpStatus: 401, paymentId },
+      )
       return NextResponse.json(
         { error: "Firma de webhook inválida." },
         { status: 401 },
@@ -141,6 +172,7 @@ async function handleWebhook(request: Request) {
       return NextResponse.json({ ok: true, duplicated: true })
     }
 
+    stage = "fetch_payment"
     const payment = await getMercadoPagoPayment(paymentId)
 
     // A) credit-topup:<uuid> -> carga de saldo.
@@ -148,6 +180,8 @@ async function handleWebhook(request: Request) {
     // C) numérica            -> camino legado por id; isMercadoPagoPaymentForOrder
     //    la rechaza si la orden nació con UUID.
     const externalReference = parseMercadoPagoExternalReference(payment.external_reference)
+    referenceKind = externalReference.kind
+    if (externalReference.kind === "credit_topup") stage = "credit_topup"
 
     if (externalReference.kind === "credit_topup") {
       const result = await processCustomerCreditTopupPayment(payment)
@@ -155,23 +189,33 @@ async function handleWebhook(request: Request) {
     }
 
     if (externalReference.kind === "invalid") {
-      console.log("Webhook sin external_reference válido", payment.id)
+      console.log("Webhook sin external_reference válido", { paymentIdTail: getPaymentIdTail(String(payment.id)) })
       return NextResponse.json({ ok: true })
     }
 
+    stage = "order_lookup"
     const supabase = createAdminClient()
 
     const orderQuery = supabase
       .from("ordenes")
-      .select("id, created_at, estado, total, external_amount_due, credit_balance_used, cliente_email, cliente_nombre, financial_status, payment_method_id, payment_id, payment_status, mercadopago_checkout_fingerprint, mercadopago_reference, mercadopago_reference_assigned_at, shipping_provider, envio_proveedor, pricing_snapshot")
+      .select(WEBHOOK_ORDER_COLUMNS)
     const { data: order, error: orderError } = await (
       externalReference.kind === "order"
         ? orderQuery.eq("mercadopago_reference", externalReference.reference)
         : orderQuery.eq("id", externalReference.orderId)
     ).single()
 
-    if (orderError || !order) {
-      throw new Error(`Orden para la referencia ${payment.external_reference} no encontrada`)
+    // PGRST116 = .single() sin fila: la referencia no corresponde a ningún
+    // pedido actual. Cualquier otro error es de la base. Ambos siguen
+    // respondiendo 500 (Mercado Pago reintenta); sólo se distinguen en el log.
+    if (orderError && orderError.code !== "PGRST116") {
+      throw orderError
+    }
+    if (!order) {
+      throw new MercadoPagoWebhookStageError({
+        category: "order_not_found",
+        recoverability: "indeterminate",
+      })
     }
 
     const orderRow = order as OrderRow
@@ -180,7 +224,7 @@ async function handleWebhook(request: Request) {
     if (orderRow.payment_method_id !== "mercadopago") {
       console.warn("Webhook de Mercado Pago para una orden de otro medio", {
         orderId,
-        paymentId: payment.id,
+        paymentIdTail: getPaymentIdTail(String(payment.id)),
         paymentMethodId: orderRow.payment_method_id,
       })
       return NextResponse.json({ ok: true, ignored: true })
@@ -193,221 +237,331 @@ async function handleWebhook(request: Request) {
     if (!isMercadoPagoPaymentForOrder(payment, orderRow)) {
       console.warn("MERCADOPAGO_WEBHOOK_PAYMENT_NOT_FOR_ORDER", {
         orderId,
-        paymentId: payment.id,
+        paymentIdTail: getPaymentIdTail(String(payment.id)),
         paymentStatus: payment.status,
       })
       return NextResponse.json({ ok: true, ignored: true, reason: "payment_not_for_order" })
     }
 
-    if (isMercadoPagoOrderAlreadyConfirmed(orderRow)) {
-      // La orden ya se confirmó -- pero un reintegro/contracargo NOTIFICADO
-      // por Mercado Pago sobre ESE MISMO pago tiene que quedar registrado
-      // igual: el dinero ya salió de la cuenta de BEYONIX aunque el pedido
-      // siga marcado como pagado. Nunca se toca stock/saldo/envío acá (eso
-      // requiere criterio humano, igual que approved_stock_conflict) -- sólo
-      // se deja visible y auditado para resolución manual.
-      const samePayment = orderRow.payment_id === String(payment.id)
-      if (
-        samePayment &&
-        POST_CONFIRMATION_REVERSAL_STATUSES.has(payment.status) &&
-        orderRow.payment_status !== payment.status
-      ) {
-        const { data: reversalUpdated, error: reversalError } = await supabase
-          .from("ordenes")
-          .update({ payment_status: payment.status } as never)
-          .eq("id", orderId)
-          .eq("payment_id", String(payment.id))
-          .neq("payment_status", payment.status)
-          .select("id")
-          .maybeSingle()
+    // Cada transición local es un compare-and-set (UPDATE condicional sobre el
+    // estado leído). Si afecta cero filas, otro proceso (cron de vencimiento,
+    // reemplazo de checkout, cancelación, otro webhook) cambió el pedido en
+    // el medio: NUNCA se asume un duplicado. Se relee el pedido y se decide
+    // con su estado efectivo (confirmado con este pago = duplicado real; con
+    // otro pago o cancelado = incidencia durable). No hay atomicidad posible
+    // entre Mercado Pago y la base: lo que no se resuelve en el momento queda
+    // como incidencia o como 500 para que Mercado Pago reintente.
+    const recordUnconfirmedApproval = async (row: OrderRow, reason: UnconfirmedPaymentReason) => {
+      stage = "incident"
+      await recordApprovedPaymentWithoutConfirmation(supabase, row, payment, { reason })
+    }
 
-        if (reversalError) {
-          console.error("MERCADOPAGO_POST_CONFIRMATION_REVERSAL_PERSIST_ERROR", {
+    const settleOrderPayment = async (orderRow: OrderRow): Promise<Response | typeof ORDER_STATE_CHANGED> => {
+      if (isMercadoPagoOrderAlreadyConfirmed(orderRow)) {
+        stage = "refund_audit"
+        // La orden ya se confirmó -- pero un reintegro/contracargo NOTIFICADO
+        // por Mercado Pago sobre ESE MISMO pago tiene que quedar registrado
+        // igual: el dinero ya salió de la cuenta de BEYONIX aunque el pedido
+        // siga marcado como pagado. Procesamiento común con la conciliación
+        // periódica (lib/mercadopago/post-confirmation-reversal.ts): valida
+        // identidad, referencia, importe y moneda; registra payment_status y
+        // auditoría de forma atómica e idempotente; contracargo = incidencia
+        // única; reintegros total/parcial = auditoría de refunds. Nunca toca
+        // stock/saldo/envío ni hace un POST de reintegro. Una falla de
+        // persistencia (p. ej. mantenimiento) lanza: 500 y Mercado Pago
+        // reintenta; si no reintenta, la conciliación lo recupera.
+        const samePayment = orderRow.payment_id === String(payment.id)
+        const reversal = await processMercadoPagoPostConfirmationReversal(supabase, orderRow, payment, {
+          detectedBy: "mercadopago_webhook",
+        })
+        if (reversal.kind === "evidence_invalid") {
+          console.error("MERCADOPAGO_POST_CONFIRMATION_REVERSAL_EVIDENCE_INVALID", {
             orderId,
-            paymentId: payment.id,
+            paymentIdTail: getPaymentIdTail(String(payment.id)),
             paymentStatus: payment.status,
-            error: safeErrorMetadata(reversalError),
+            problem: reversal.problem,
+            incidentRecorded: reversal.incidentRecorded,
           })
-        } else if (reversalUpdated) {
+        } else if (reversal.kind === "processed" && reversal.unknownRefunds > 0) {
+          console.error("MERCADOPAGO_EXTERNAL_REFUND_DETECTED", {
+            orderId,
+            paymentIdTail: getPaymentIdTail(String(payment.id)),
+            unknownRefunds: reversal.unknownRefunds,
+          })
+        }
+
+        // Pedido ya confirmado con OTRO pago aprobado: posible doble cobro.
+        // Antes se respondía "duplicated" y el segundo pago desaparecía del
+        // seguimiento; ahora queda una incidencia durable e idempotente por pago.
+        if (!samePayment && payment.status === "approved") {
+          await recordUnconfirmedApproval(orderRow, "order_confirmed_with_other_payment")
+          return NextResponse.json({
+            ok: true,
+            paymentConfirmed: false,
+            reason: "order_confirmed_with_other_payment",
+          })
+        }
+
+        return NextResponse.json({ ok: true, duplicated: true })
+      }
+
+      // Medio REAL del pago (tipo, marca y cuotas) frente a la modalidad que
+      // eligió el cliente. Sólo trazabilidad: nunca rechaza un pago aprobado.
+      const paymentMedium = getMercadoPagoPaymentMedium(
+        payment,
+        orderRow.pricing_snapshot?.mercadoPagoModality,
+      )
+      const paymentPayload = {
+        payment_id: String(payment.id),
+        payment_status: payment.status,
+        // Medio a nivel BEYONIX (transferencia / mercadopago): no cambia.
+        payment_method_id: "mercadopago",
+        // Tipo real de Mercado Pago (credit_card, debit_card, account_money…).
+        // La marca (visa, master…) queda en mercadopago_payment_snapshot.
+        payment_type_id: paymentMedium.payment_type_id,
+      }
+
+      // P1: una orden cancelada (checkout expirado, cancelación de cliente o de
+      // admin) es un estado terminal -- un pago aprobado tardío sobre la MISMA
+      // preferencia (reintento con otra tarjeta en Checkout Pro, o simple
+      // latencia del webhook) NUNCA la resucita a pagada. El dinero es real: se
+      // registra en auditoría para reconciliación manual, sin tocar
+      // estado/financial_status/stock. isMercadoPagoOrderAlreadyConfirmed() no
+      // cubre este caso porque la orden nunca llegó a confirmarse.
+      if (payment.status === "approved" && isMercadoPagoOrderCancelled(orderRow)) {
+        stage = "payment_update"
+        // El PRIMER aprobado queda en el pedido (payment_status
+        // approved_after_cancellation); cada aprobado, incluido un segundo
+        // pago sobre el mismo pedido cancelado, deja además su incidencia.
+        if (orderRow.payment_status !== MERCADOPAGO_APPROVED_AFTER_CANCELLATION_STATUS) {
+          const { data: lateUpdatedOrder, error: lateUpdateError } = await supabase
+            .from("ordenes")
+            .update({
+              ...paymentPayload,
+              payment_status: MERCADOPAGO_APPROVED_AFTER_CANCELLATION_STATUS,
+            } as never)
+            .eq("id", orderId)
+            .eq("estado", "cancelado")
+            // neq nunca matchea NULL en SQL: sin el is.null, un pedido
+            // cancelado sin payment_status quedaría sin marcar para siempre.
+            .or(`payment_status.is.null,payment_status.neq.${MERCADOPAGO_APPROVED_AFTER_CANCELLATION_STATUS}`)
+            .select("id")
+            .maybeSingle()
+
+          if (lateUpdateError) {
+            console.error("MERCADOPAGO_APPROVED_AFTER_CANCELLATION_PERSIST_ERROR", {
+              orderId,
+              paymentIdTail: getPaymentIdTail(String(payment.id)),
+              error: safeErrorMetadata(lateUpdateError),
+            })
+            throw lateUpdateError
+          }
+
+          // Otro proceso lo marcó (otro aprobado) o lo cambió: se relee.
+          if (!lateUpdatedOrder) return ORDER_STATE_CHANGED
+
+          stage = "audit"
           await appendOrderAuditEvent(supabase, {
             orderId,
             actorType: "system",
-            action:
-              payment.status === "charged_back"
-                ? "payment_charged_back"
-                : "payment_refunded_by_provider",
-            previousStatus: orderRow.financial_status ?? "payment_confirmed",
-            newStatus: orderRow.financial_status ?? "payment_confirmed",
+            action: "payment_approved_after_cancellation",
+            previousStatus: orderRow.financial_status ?? "cancelled",
+            newStatus: orderRow.financial_status ?? "cancelled",
             metadata: {
               provider: "mercadopago",
               paymentId: payment.id,
               paymentStatus: payment.status,
-              reason: "post_confirmation_reversal_notified_by_provider",
+              transactionAmount: payment.transaction_amount ?? null,
+              reason: "order_already_cancelled_requires_manual_reconciliation",
             },
           })
-        }
-      }
-
-      if (samePayment && payment.status === "charged_back") {
-        // Un contracargo es siempre un incidente adversarial -- nunca se
-        // reconcilia como si fuera un refund cooperativo iniciado por
-        // BEYONIX, y nunca toca financial_status automáticamente. Una sola
-        // alerta por pago aunque el webhook se repita.
-        await recordMercadoPagoChargebackIncident(supabase, orderId, String(payment.id))
-      } else if (samePayment && hasMercadoPagoRefundSignal(payment)) {
-        // Reintegros (totales o PARCIALES: un parcial deja el pago en
-        // "approved"). Se comparan los refunds que informa MP contra los que
-        // registró BEYONIX; sólo lo desconocido se alerta, por su importe y
-        // una sola vez. Un intento propio en curso se concilia primero (GET).
-        const audit = await auditMercadoPagoRefundsForOrder(supabase, { orderId, payment })
-        if (audit.unknown.length) {
-          console.error("MERCADOPAGO_EXTERNAL_REFUND_DETECTED", {
+          console.error("MERCADOPAGO_APPROVED_PAYMENT_AFTER_CANCELLATION", {
             orderId,
-            paymentId: payment.id,
-            refunds: audit.unknown.map((refund) => ({ key: refund.key, amount: refund.amount })),
+            paymentIdTail: getPaymentIdTail(String(payment.id)),
           })
         }
-      }
 
-      return NextResponse.json({ ok: true, duplicated: true })
-    }
+        // Incidencia durable: visible en "Incidentes de pago", bloquea el
+        // archivo del pedido y no se pierde si el webhook se repite (lanza si
+        // no se pudo registrar -> 500 y Mercado Pago reintenta).
+        await recordUnconfirmedApproval(orderRow, "order_cancelled_before_confirmation")
 
-    // Medio REAL del pago (tipo, marca y cuotas) frente a la modalidad que
-    // eligió el cliente. Sólo trazabilidad: nunca rechaza un pago aprobado.
-    const paymentMedium = getMercadoPagoPaymentMedium(
-      payment,
-      orderRow.pricing_snapshot?.mercadoPagoModality,
-    )
-    const paymentPayload = {
-      payment_id: String(payment.id),
-      payment_status: payment.status,
-      // Medio a nivel BEYONIX (transferencia / mercadopago): no cambia.
-      payment_method_id: "mercadopago",
-      // Tipo real de Mercado Pago (credit_card, debit_card, account_money…).
-      // La marca (visa, master…) queda en mercadopago_payment_snapshot.
-      payment_type_id: paymentMedium.payment_type_id,
-    }
-
-    // P1: una orden cancelada (checkout expirado, cancelación de cliente o de
-    // admin) es un estado terminal -- un pago aprobado tardío sobre la MISMA
-    // preferencia (reintento con otra tarjeta en Checkout Pro, o simple
-    // latencia del webhook) NUNCA la resucita a pagada. El dinero es real: se
-    // registra en auditoría para reconciliación manual, sin tocar
-    // estado/financial_status/stock. isMercadoPagoOrderAlreadyConfirmed() no
-    // cubre este caso porque la orden nunca llegó a confirmarse.
-    if (payment.status === "approved" && isMercadoPagoOrderCancelled(orderRow)) {
-      const { data: lateUpdatedOrder, error: lateUpdateError } = await supabase
-        .from("ordenes")
-        .update({
-          ...paymentPayload,
-          payment_status: MERCADOPAGO_APPROVED_AFTER_CANCELLATION_STATUS,
-        } as never)
-        .eq("id", orderId)
-        .eq("estado", "cancelado")
-        .neq("payment_status", MERCADOPAGO_APPROVED_AFTER_CANCELLATION_STATUS)
-        .select("id")
-        .maybeSingle()
-
-      if (lateUpdateError) {
-        console.error("MERCADOPAGO_APPROVED_AFTER_CANCELLATION_PERSIST_ERROR", {
-          orderId,
-          paymentId: payment.id,
-          error: safeErrorMetadata(lateUpdateError),
+        // 200 a propósito, igual que approved_stock_conflict: reintentar el
+        // mismo webhook no lo va a resolver, necesita criterio humano.
+        return NextResponse.json({
+          ok: true,
+          paymentConfirmed: false,
+          reason: "order_already_cancelled",
         })
-        throw lateUpdateError
       }
 
-      if (lateUpdatedOrder) {
+      if (payment.status !== "approved") {
+        stage = "payment_update"
+        await supabase
+          .from("ordenes")
+          .update(paymentPayload as never)
+          .eq("id", orderId)
+          .eq("estado", orderRow.estado)
+          .eq(
+            "financial_status",
+            orderRow.financial_status ?? "pending_payment",
+          )
+
+        if (
+          ["cancelled", "rejected"].includes(payment.status) &&
+          Number(orderRow.credit_balance_used ?? 0) > 0
+        ) {
+          await reverseCustomerCreditForOrder(supabase, {
+            orderId,
+            description: "Reintegro de saldo por pago rechazado",
+          })
+        }
+
+        return NextResponse.json({ ok: true })
+      }
+
+      stage = "confirmation"
+      let paymentResult
+      try {
+        paymentResult = await processApprovedMercadoPagoOrderPayment(
+        orderRow,
+        payment,
+        async (confirmedAmount) => {
+          const confirmedAt =
+            payment.date_approved ?? new Date().toISOString()
+          const { data: updatedOrders, error: updateError } = await supabase
+            .from("ordenes")
+            .update({
+              ...paymentPayload,
+              paid_at: confirmedAt,
+              estado: "pagado",
+              cancelled_at: null,
+              financial_status: "payment_confirmed",
+              payment_confirmed_at: confirmedAt,
+              payment_confirmed_amount: confirmedAmount,
+              admin_visible_at: confirmedAt,
+              // Costo REAL informado por Mercado Pago (distinto del % configurado
+              // usado para armar el precio financiado): se persiste tal cual para
+              // poder mostrar a futuro en Admin cliente pagó / costos MP / neto.
+              mercadopago_payment_snapshot: {
+                installments: paymentMedium.installments,
+                transaction_amount: payment.transaction_amount ?? null,
+                fee_details: payment.fee_details ?? null,
+                transaction_details: payment.transaction_details ?? null,
+                // Cargos reales discriminados (tasa exacta cobrada) y
+                // liberación del dinero: histórico congelado de ESTE pago.
+                charges_details: payment.charges_details ?? null,
+                money_release_date: payment.money_release_date ?? null,
+                money_release_status: payment.money_release_status ?? null,
+                payment_type_id: paymentMedium.payment_type_id,
+                payment_method_id: paymentMedium.payment_method_id,
+                checkout_modality: paymentMedium.checkout_modality,
+                matches_checkout_modality: paymentMedium.matches_checkout_modality,
+              },
+            } as never)
+            .eq("id", orderId)
+            .eq("estado", orderRow.estado)
+            .eq(
+              "financial_status",
+              orderRow.financial_status ?? "pending_payment",
+            )
+            .select("id")
+
+          if (updateError) {
+            // El pago YA ocurrió: si el guardián de inventario rechaza la
+            // confirmación (la reserva venció y otro checkout se llevó las
+            // unidades), reintentar no lo arregla. Se distingue del resto de
+            // los errores de base para marcarlo y frenar los reintentos de MP.
+            if (isInventoryConfirmationConflict(updateError)) {
+              throw new MercadoPagoInventoryConflictError(updateError)
+            }
+            throw updateError
+          }
+          return updatedOrders?.length === 1
+        },
+        )
+      } catch (confirmationError) {
+        if (!(confirmationError instanceof MercadoPagoInventoryConflictError)) {
+          throw confirmationError
+        }
+
+        // El dinero YA está aprobado: si esta escritura falla (por ejemplo, un
+        // constraint de la base que rechace el nuevo payment_status), no puede
+        // quedar en silencio -- perderíamos la única evidencia persistida de
+        // que hay un pago aprobado sin poder cumplirse.
+        const { data: conflictMarkedRows, error: stockConflictUpdateError } = await supabase
+          .from("ordenes")
+          .update({
+            ...paymentPayload,
+            payment_status: MERCADOPAGO_STOCK_CONFLICT_PAYMENT_STATUS,
+          } as never)
+          .eq("id", orderId)
+          .eq("estado", orderRow.estado)
+          .eq("financial_status", orderRow.financial_status ?? "pending_payment")
+          .select("id")
+
+        if (stockConflictUpdateError) {
+          console.error("MERCADOPAGO_APPROVED_PAYMENT_STOCK_CONFLICT_PERSIST_ERROR", {
+            orderId,
+            paymentIdTail: getPaymentIdTail(String(payment.id)),
+            error: safeErrorMetadata(stockConflictUpdateError),
+          })
+          throw stockConflictUpdateError
+        }
+        // Cero filas: el pedido cambió en el medio; nunca se da por marcado.
+        if (conflictMarkedRows?.length !== 1) return ORDER_STATE_CHANGED
+
+        stage = "audit"
         await appendOrderAuditEvent(supabase, {
           orderId,
           actorType: "system",
-          action: "payment_approved_after_cancellation",
-          previousStatus: orderRow.financial_status ?? "cancelled",
-          newStatus: orderRow.financial_status ?? "cancelled",
+          action: "payment_approved_stock_conflict",
+          previousStatus: orderRow.financial_status ?? "pending_payment",
+          newStatus: MERCADOPAGO_STOCK_CONFLICT_PAYMENT_STATUS,
           metadata: {
             provider: "mercadopago",
             paymentId: payment.id,
             paymentStatus: payment.status,
-            transactionAmount: payment.transaction_amount ?? null,
-            reason: "order_already_cancelled_requires_manual_reconciliation",
+            reason: "inventory_unavailable_at_confirmation",
           },
         })
-        console.error("MERCADOPAGO_APPROVED_PAYMENT_AFTER_CANCELLATION", {
+
+        console.error("MERCADOPAGO_APPROVED_PAYMENT_STOCK_CONFLICT", {
           orderId,
-          paymentId: payment.id,
+          paymentIdTail: getPaymentIdTail(String(payment.id)),
+        })
+
+        // 200 a propósito: el pago se registró y quedó marcado para resolución
+        // manual. Devolver 500 sólo haría que Mercado Pago reintente un webhook
+        // que nunca va a poder confirmarse.
+        return NextResponse.json({
+          ok: true,
+          paymentConfirmed: false,
+          reason: "stock_conflict",
         })
       }
 
-      // 200 a propósito, igual que approved_stock_conflict: reintentar el
-      // mismo webhook no lo va a resolver, necesita criterio humano.
-      return NextResponse.json({
-        ok: true,
-        paymentConfirmed: false,
-        reason: "order_already_cancelled",
-      })
-    }
+      // La confirmación condicional afectó cero filas: NO es un duplicado.
+      if (paymentResult.kind === "state_changed") return ORDER_STATE_CHANGED
 
-    if (payment.status !== "approved") {
-      await supabase
-        .from("ordenes")
-        .update(paymentPayload as never)
-        .eq("id", orderId)
-        .eq("estado", orderRow.estado)
-        .eq(
-          "financial_status",
-          orderRow.financial_status ?? "pending_payment",
-        )
+      if (paymentResult.kind === "duplicate") {
+        return NextResponse.json({ ok: true, duplicated: true })
+      }
 
       if (
-        ["cancelled", "rejected"].includes(payment.status) &&
-        Number(orderRow.credit_balance_used ?? 0) > 0
+        paymentResult.kind === "amount_mismatch" ||
+        paymentResult.kind === "currency_mismatch"
       ) {
-        await reverseCustomerCreditForOrder(supabase, {
-          orderId,
-          description: "Reintegro de saldo por pago rechazado",
-        })
-      }
-
-      return NextResponse.json({ ok: true })
-    }
-
-    let paymentResult
-    try {
-      paymentResult = await processApprovedMercadoPagoOrderPayment(
-      orderRow,
-      payment,
-      async (confirmedAmount) => {
-        const confirmedAt =
-          payment.date_approved ?? new Date().toISOString()
-        const { data: updatedOrders, error: updateError } = await supabase
+        const mismatchStatus =
+          paymentResult.kind === "amount_mismatch"
+            ? "approved_amount_mismatch"
+            : "approved_currency_mismatch"
+        stage = "payment_update"
+        const { data: mismatchUpdated, error: mismatchUpdateError } = await supabase
           .from("ordenes")
           .update({
             ...paymentPayload,
-            paid_at: confirmedAt,
-            estado: "pagado",
-            cancelled_at: null,
-            financial_status: "payment_confirmed",
-            payment_confirmed_at: confirmedAt,
-            payment_confirmed_amount: confirmedAmount,
-            admin_visible_at: confirmedAt,
-            // Costo REAL informado por Mercado Pago (distinto del % configurado
-            // usado para armar el precio financiado): se persiste tal cual para
-            // poder mostrar a futuro en Admin cliente pagó / costos MP / neto.
-            mercadopago_payment_snapshot: {
-              installments: paymentMedium.installments,
-              transaction_amount: payment.transaction_amount ?? null,
-              fee_details: payment.fee_details ?? null,
-              transaction_details: payment.transaction_details ?? null,
-              // Cargos reales discriminados (tasa exacta cobrada) y
-              // liberación del dinero: histórico congelado de ESTE pago.
-              charges_details: payment.charges_details ?? null,
-              money_release_date: payment.money_release_date ?? null,
-              money_release_status: payment.money_release_status ?? null,
-              payment_type_id: paymentMedium.payment_type_id,
-              payment_method_id: paymentMedium.payment_method_id,
-              checkout_modality: paymentMedium.checkout_modality,
-              matches_checkout_modality: paymentMedium.matches_checkout_modality,
-            },
+            payment_status: mismatchStatus,
           } as never)
           .eq("id", orderId)
           .eq("estado", orderRow.estado)
@@ -417,175 +571,125 @@ async function handleWebhook(request: Request) {
           )
           .select("id")
 
-        if (updateError) {
-          // El pago YA ocurrió: si el guardián de inventario rechaza la
-          // confirmación (la reserva venció y otro checkout se llevó las
-          // unidades), reintentar no lo arregla. Se distingue del resto de
-          // los errores de base para marcarlo y frenar los reintentos de MP.
-          if (isInventoryConfirmationConflict(updateError)) {
-            throw new MercadoPagoInventoryConflictError(updateError)
-          }
-          throw updateError
-        }
-        return updatedOrders?.length === 1
-      },
-      )
-    } catch (confirmationError) {
-      if (!(confirmationError instanceof MercadoPagoInventoryConflictError)) {
-        throw confirmationError
-      }
+        if (mismatchUpdateError) throw mismatchUpdateError
+        if (mismatchUpdated?.length !== 1) return ORDER_STATE_CHANGED
 
-      // El dinero YA está aprobado: si esta escritura falla (por ejemplo, un
-      // constraint de la base que rechace el nuevo payment_status), no puede
-      // quedar en silencio -- perderíamos la única evidencia persistida de
-      // que hay un pago aprobado sin poder cumplirse.
-      const { error: stockConflictUpdateError } = await supabase
-        .from("ordenes")
-        .update({
-          ...paymentPayload,
-          payment_status: MERCADOPAGO_STOCK_CONFLICT_PAYMENT_STATUS,
-        } as never)
-        .eq("id", orderId)
-        .eq("estado", orderRow.estado)
-        .eq("financial_status", orderRow.financial_status ?? "pending_payment")
-
-      if (stockConflictUpdateError) {
-        console.error("MERCADOPAGO_APPROVED_PAYMENT_STOCK_CONFLICT_PERSIST_ERROR", {
+        console.warn("Pago de Mercado Pago no confirmado por discrepancia", {
           orderId,
-          paymentId: payment.id,
-          error: safeErrorMetadata(stockConflictUpdateError),
+          paymentIdTail: getPaymentIdTail(String(payment.id)),
+          result: paymentResult,
         })
-        throw stockConflictUpdateError
+        return NextResponse.json({
+          ok: true,
+          paymentConfirmed: false,
+          reason: paymentResult.kind,
+        })
       }
 
+      // El costo real de este pago ya quedó en mercadopago_payment_snapshot: en
+      // modo Automático la próxima venta lo usa (checkout lee siempre fresco;
+      // esto sólo acorta la caché corta de lectura de esta instancia).
+      invalidateSiteSettingsCache()
+
+      stage = "audit"
       await appendOrderAuditEvent(supabase, {
         orderId,
         actorType: "system",
-        action: "payment_approved_stock_conflict",
+        action: "payment_confirmed",
         previousStatus: orderRow.financial_status ?? "pending_payment",
-        newStatus: MERCADOPAGO_STOCK_CONFLICT_PAYMENT_STATUS,
-        metadata: {
-          provider: "mercadopago",
-          paymentId: payment.id,
-          paymentStatus: payment.status,
-          reason: "inventory_unavailable_at_confirmation",
-        },
-      })
-
-      console.error("MERCADOPAGO_APPROVED_PAYMENT_STOCK_CONFLICT", {
-        orderId,
-        paymentId: payment.id,
-      })
-
-      // 200 a propósito: el pago se registró y quedó marcado para resolución
-      // manual. Devolver 500 sólo haría que Mercado Pago reintente un webhook
-      // que nunca va a poder confirmarse.
-      return NextResponse.json({
-        ok: true,
-        paymentConfirmed: false,
-        reason: "stock_conflict",
-      })
-    }
-
-    if (paymentResult.kind === "duplicate") {
-      return NextResponse.json({ ok: true, duplicated: true })
-    }
-
-    if (
-      paymentResult.kind === "amount_mismatch" ||
-      paymentResult.kind === "currency_mismatch"
-    ) {
-      const mismatchStatus =
-        paymentResult.kind === "amount_mismatch"
-          ? "approved_amount_mismatch"
-          : "approved_currency_mismatch"
-      const { error: mismatchUpdateError } = await supabase
-        .from("ordenes")
-        .update({
-          ...paymentPayload,
-          payment_status: mismatchStatus,
-        } as never)
-        .eq("id", orderId)
-        .eq("estado", orderRow.estado)
-        .eq(
-          "financial_status",
-          orderRow.financial_status ?? "pending_payment",
-        )
-
-      if (mismatchUpdateError) throw mismatchUpdateError
-
-      console.warn("Pago de Mercado Pago no confirmado por discrepancia", {
-        orderId,
-        paymentId: payment.id,
-        result: paymentResult,
-      })
-      return NextResponse.json({
-        ok: true,
-        paymentConfirmed: false,
-        reason: paymentResult.kind,
-      })
-    }
-
-    // El costo real de este pago ya quedó en mercadopago_payment_snapshot: en
-    // modo Automático la próxima venta lo usa (checkout lee siempre fresco;
-    // esto sólo acorta la caché corta de lectura de esta instancia).
-    invalidateSiteSettingsCache()
-
-    await appendOrderAuditEvent(supabase, {
-      orderId,
-      actorType: "system",
-      action: "payment_confirmed",
-      previousStatus: orderRow.financial_status ?? "pending_payment",
-      newStatus: "payment_confirmed",
-      metadata: {
-        provider: "mercadopago",
-        paymentId: payment.id,
-        paymentStatus: payment.status,
-        confirmedAmount: paymentResult.confirmedAmount,
-        paymentTypeId: paymentMedium.payment_type_id,
-        paymentMethodId: paymentMedium.payment_method_id,
-        installments: paymentMedium.installments,
-        checkoutModality: paymentMedium.checkout_modality,
-      },
-    })
-
-    // Pagó con un tipo que no corresponde a la modalidad elegida (el caso
-    // esperable: "Crédito" con Dinero en cuenta, que Checkout Pro no permite
-    // excluir). El pago ya está aprobado y confirmado por el monto exacto: no
-    // se rechaza, sólo queda marcado para revisión en la auditoría del pedido.
-    if (paymentMedium.matches_checkout_modality === false) {
-      await appendOrderAuditEvent(supabase, {
-        orderId,
-        actorType: "system",
-        action: "payment_medium_outside_modality",
-        previousStatus: "payment_confirmed",
         newStatus: "payment_confirmed",
         metadata: {
           provider: "mercadopago",
           paymentId: payment.id,
-          checkoutModality: paymentMedium.checkout_modality,
+          paymentStatus: payment.status,
+          confirmedAmount: paymentResult.confirmedAmount,
           paymentTypeId: paymentMedium.payment_type_id,
           paymentMethodId: paymentMedium.payment_method_id,
           installments: paymentMedium.installments,
-          reason: "review_payment_medium",
+          checkoutModality: paymentMedium.checkout_modality,
         },
       })
+
+      // Pagó con un tipo que no corresponde a la modalidad elegida (el caso
+      // esperable: "Crédito" con Dinero en cuenta, que Checkout Pro no permite
+      // excluir). El pago ya está aprobado y confirmado por el monto exacto: no
+      // se rechaza, sólo queda marcado para revisión en la auditoría del pedido.
+      if (paymentMedium.matches_checkout_modality === false) {
+        await appendOrderAuditEvent(supabase, {
+          orderId,
+          actorType: "system",
+          action: "payment_medium_outside_modality",
+          previousStatus: "payment_confirmed",
+          newStatus: "payment_confirmed",
+          metadata: {
+            provider: "mercadopago",
+            paymentId: payment.id,
+            checkoutModality: paymentMedium.checkout_modality,
+            paymentTypeId: paymentMedium.payment_type_id,
+            paymentMethodId: paymentMedium.payment_method_id,
+            installments: paymentMedium.installments,
+            reason: "review_payment_medium",
+          },
+        })
+      }
+
+      stage = "notification"
+      await sendOrderStatusEmail({
+        to: orderRow.cliente_email,
+        subject: "Recibimos tu pedido en Beyonix",
+        html: `
+          <h1>Recibimos tu pedido</h1>
+          <p>Hola ${orderRow.cliente_nombre ?? ""}, tu pedido fue recibido y está en preparación.</p>
+          <p>${getOrderPreparationFollowUp(orderRow)}</p>
+        `,
+      })
+
+      return NextResponse.json({ ok: true })
     }
 
-    await sendOrderStatusEmail({
-      to: orderRow.cliente_email,
-      subject: "Recibimos tu pedido en Beyonix",
-      html: `
-        <h1>Recibimos tu pedido</h1>
-        <p>Hola ${orderRow.cliente_nombre ?? ""}, tu pedido fue recibido y está en preparación.</p>
-        <p>${getOrderPreparationFollowUp(orderRow)}</p>
-      `,
-    })
+    let currentOrder = orderRow
+    for (let attempt = 1; ; attempt += 1) {
+      const outcome = await settleOrderPayment(currentOrder)
+      if (outcome !== ORDER_STATE_CHANGED) return outcome
 
-    return NextResponse.json({ ok: true })
+      // Relectura del estado efectivo: un error o un pedido inexistente
+      // lanzan (500, Mercado Pago reintenta); nunca se responde "duplicated".
+      stage = "order_reload"
+      const { data: reloaded, error: reloadError } = await supabase
+        .from("ordenes")
+        .select(WEBHOOK_ORDER_COLUMNS)
+        .eq("id", orderId)
+        .maybeSingle()
+      if (reloadError) throw reloadError
+      if (!reloaded) {
+        throw new MercadoPagoWebhookStageError({
+          category: "order_not_found",
+          recoverability: "indeterminate",
+        })
+      }
+      currentOrder = reloaded as OrderRow
+
+      if (attempt >= MAX_ORDER_SETTLEMENT_ATTEMPTS) {
+        // El pedido sigue cambiando: el aprobado queda como incidencia
+        // durable (visible y recuperable) y se responde 500 para reintentar.
+        if (payment.status === "approved") {
+          await recordUnconfirmedApproval(currentOrder, "concurrent_state_change")
+        }
+        throw new MercadoPagoWebhookStageError({
+          category: "concurrent_state_change",
+          recoverability: "recoverable",
+        })
+      }
+    }
   } catch (error) {
     if (replayClaim) releaseMercadoPagoWebhookDelivery(replayClaim)
-    console.error("MERCADOPAGO_WEBHOOK_ERROR", safeErrorMetadata(error))
+    logMercadoPagoWebhookError(error, {
+      correlationId,
+      stage,
+      httpStatus: 500,
+      paymentId: loggedPaymentId,
+      referenceKind,
+    })
     return NextResponse.json({ error: "Webhook error" }, { status: 500 })
   }
 }

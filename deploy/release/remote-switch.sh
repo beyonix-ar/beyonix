@@ -3,12 +3,15 @@
 # Todo ocurre bajo el bloqueo de cambios de versión: comprobación de la versión activa, cambio,
 # verificación de estabilidad y, si algo falla, vuelta a la versión anterior.
 # Códigos: 0 activada · 5 activada pero `pm2 save` falló · 3 falló y se recuperó la anterior ·
-#          4 ALERTA CRÍTICA (no se pudo recuperar) · 1 rechazada sin tocar nada.
+#          4 ALERTA CRÍTICA (no se pudo recuperar) · 1 rechazada sin tocar nada ·
+#          6 la nueva falló y la anterior está por debajo del piso de rollback (ROLLBACK_FLOOR):
+#            NO se vuelve a ella; queda la nueva (reintento de arranque) y la contingencia es
+#            mantenimiento + corrección hacia adelante.
 # El resultado queda además en .last-switch (por si se corta la conexión).
 
 main() {
   [ $# -eq 3 ] || stop "uso: remote-switch.sh <release> <activa-esperada> <deploy-id>"
-  local id="$3" expected rel active prev_build new_build restarts_after errs_before new_errs reason="" pub i
+  local id="$3" expected rel active prev_build new_build restarts_after errs_before new_errs reason="" pub i prev_safe=1 unsafe=""
   [[ "$id" =~ $DEPLOY_ID_RE ]] || stop "deploy-id inválido"
   open_run_log "$id" switch
   acquire_switch_lock || stop "otro cambio de versión está en curso"
@@ -23,6 +26,7 @@ main() {
   [ "$(pm2_status)" = online ] || stop "BEYONIX no está online; no se activa nada"
   prev_build="$(cat "$active/.next/BUILD_ID")"
   new_build="$(cat "$rel/.next/BUILD_ID")"
+  rollback_target_safe "$active" "$rel" "$active" || { prev_safe=0; unsafe="$UNSAFE_REASON"; }
 
   mkdir -p "$ROLLBACK_DIR" && local bk="$ROLLBACK_DIR/$(date +%Y%m%d-%H%M%S)-pm2-$id-$$" \
     && mkdir -m 700 "$bk" && cp -a "$PM2_DUMP" "$bk/dump.pm2" \
@@ -73,6 +77,18 @@ main() {
     exit 5
   fi
 
+  if [ "$prev_safe" = 0 ]; then
+    say "SIN ROLLBACK SEGURO: $reason; la anterior no se reactiva ($unsafe)"
+    restart_service || say "pm2 restart falló en el reintento"
+    if health "$new_build"; then
+      write_result "$id" FALLIDA_SIN_ROLLBACK_SEGURO "$reason; la nueva respondió al reintento"
+      say "VERSIÓN NUEVA ACTIVA TRAS REINTENTO (no verificada): mantener el mantenimiento y corregir hacia adelante."
+    else
+      write_result "$id" FALLIDA_SIN_ROLLBACK_SEGURO "$reason; la nueva no responde"
+      say "ALERTA: la versión nueva no responde y no hay rollback seguro. Mantener el mantenimiento y corregir hacia adelante."
+    fi
+    exit 6
+  fi
   say "ROLLBACK: $reason; volviendo a $active"
   if recover_to "$active" "$prev_build"; then
     "$PM2" save >/dev/null 2>&1 || say "AVISO: pm2 save falló tras la recuperación"

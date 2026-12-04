@@ -5,7 +5,8 @@
 #                    sobre el despliegue de otro). "-" = sin condición (rollback manual).
 #   destino: release verificada; "-" = la previa al último despliegue de .deploy-history.
 # Códigos: 0 OK · 5 OK pero `pm2 save` falló · 3 no se pudo volver y se mantuvo la que estaba ·
-#          4 ALERTA CRÍTICA · 1 rechazado sin tocar nada.
+#          4 ALERTA CRÍTICA · 1 rechazado sin tocar nada ·
+#          6 rechazado sin tocar nada: el destino está por debajo del piso de rollback (ROLLBACK_FLOOR).
 # La versión original del VPS (~/apps/beyonix, sin .release-info) NO se acepta acá: se recupera con
 # el mecanismo previo `release-rollback.sh --restore-original-pm2` (ver README).
 
@@ -31,6 +32,11 @@ main() {
   fi
   target="$(validate_release "$requested")" || stop "versión destino no apta: $INVALID_REASON"
   [ "$target" != "$active" ] || stop "esa versión ya está activa"
+  if ! rollback_target_safe "$target" "$active"; then
+    write_result "$id" ROLLBACK_RECHAZADO_PISO "$UNSAFE_REASON"
+    say "SIN ROLLBACK SEGURO: $UNSAFE_REASON. No se tocó nada: contingencia = mantenimiento + corrección hacia adelante (README del rollout)."
+    exit 6
+  fi
   target_build="$(cat "$target/.next/BUILD_ID")"
   active_build="$(cat "$active/.next/BUILD_ID" 2>/dev/null)"
   say "activa=$active destino=$target build_destino=$target_build"

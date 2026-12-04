@@ -291,6 +291,10 @@ const TEST_FILES = [
   "lib/admin/admin-notifications.test.ts",
   "lib/orders/customer-order-audit-view.test.ts",
   "lib/orders/mercadopago-expiration.test.ts",
+  "lib/orders/mercadopago-expiration-unconfirmed-alert.test.ts",
+  "lib/orders/mercadopago-expiration-progress.test.ts",
+  "lib/orders/mercadopago-expiration-incomplete-search.test.ts",
+  "lib/orders/mercadopago-expiration-cursor-persistence.test.ts",
   "lib/orders/transfer-payment-status.test.ts",
   "lib/payments/argentine-identification.test.ts",
   "lib/orders/transfer-auto-verification.test.ts",
@@ -354,7 +358,12 @@ const TEST_FILES = [
   "lib/mercadopago/refund-proof-mercadopago-guard.test.ts",
   "lib/mercadopago/refund-without-credit-note.test.ts",
   "lib/mercadopago/reconciliation-batch.test.ts",
+  "lib/mercadopago/payment-reversal-reconciliation.test.ts",
   "lib/mercadopago/webhook-refund-integration.test.ts",
+  "lib/mercadopago/webhook-log.test.ts",
+  "lib/mercadopago/unconfirmed-payment-alert.test.ts",
+  "lib/mercadopago/multiple-approved-payments.test.ts",
+  "lib/mercadopago/checkout-supersede-payment-search.test.ts",
   "lib/mercadopago/refund-origin.test.ts",
   "lib/orders/legacy-credit-note.test.ts",
   "lib/orders/payment-incidents.test.ts",
@@ -404,6 +413,10 @@ const TEST_FILES = [
 // Tests con componentes React reales (JSX + JSDOM): corren con tsx y SIN
 // --conditions=react-server (los hooks de cliente no existen en ese build).
 const TSX_TEST_FILES = [
+  "lib/admin/unconfirmed-payment-panel.test.tsx",
+  "lib/admin/payment-incidents-degraded-bell.test.tsx",
+  "lib/admin/credit-topup-incidents-bell.test.tsx",
+  "lib/admin/cancelled-order-reconciliation-bell.test.tsx",
   "lib/cart/site-settings-refresh.test.ts",
   "lib/business/external-sales-file.test.ts",
   "lib/admin/external-sales-import-modal.test.tsx",
@@ -477,7 +490,14 @@ const DB_TEST_FILES = [
   "lib/orders/claim-terminal-integrity-concurrency.test.mjs",
   "lib/orders/claim-credit-note-arca-concurrency.test.mjs",
   "lib/customer-credit/credit-reversal-concurrency.test.mjs",
+  "lib/mercadopago/checkout-cancellation-restitution-db.test.mjs",
+  "lib/orders/super-admin-cancel-credit-restitution-db.test.mjs",
+  "lib/orders/mercadopago-admin-cancellation-db.test.mjs",
+  "lib/mercadopago/customer-credit-topup-reconciliation-db.test.mjs",
+  "lib/admin/financial-incident-resolution-db.test.mjs",
+  "lib/account/customer-account-deletion-db.test.mjs",
   "lib/mercadopago/refund-closure-concurrency.test.mjs",
+  "lib/mercadopago/unconfirmed-payment-incident-db.test.mjs",
   "lib/orders/automatic-cancellation-concurrency.test.mjs",
   "lib/orders/dispatch-cancellation-concurrency.test.mjs",
   "lib/orders/local-delivery-in-transit-concurrency.test.mjs",
@@ -494,6 +514,7 @@ const DB_TEST_FILES = [
 // react-server): mismo aislamiento que DB_TEST_FILES.
 const DB_ROUTE_TEST_FILES = [
   "lib/business/critical-hardening.test.mjs",
+  "lib/mercadopago/payment-reversal-reconciliation-db.test.mjs",
 ]
 
 // Módulos server-only que usan alias "@/..." (tsx + react-server), sin base.
@@ -525,6 +546,11 @@ const SERVER_TSX_TEST_FILES = [
   "lib/admin/external-sales-routes.test.ts",
   "lib/admin/mercadolibre-import-routes.test.ts",
   "lib/orders/test-order-classification-route.test.ts",
+  "lib/admin/unconfirmed-payment-access-route.test.ts",
+  "lib/admin/financial-incidents-route.test.ts",
+  "lib/mercadopago/webhook-logger-isolation-route.test.ts",
+  "lib/orders/mercadopago-expiration-cron-route.test.ts",
+  "lib/mercadopago/webhook-confirmation-race.test.ts",
   "lib/admin/dashboard-test-orders-route.test.ts",
   "lib/admin/dispatch-test-orders-routes.test.ts",
 ]

@@ -157,6 +157,34 @@ recover_to() { # recover_to <ruta> <build-id>
   health "$2"
 }
 
+# Piso de rollback: deploy/release/ROLLBACK_FLOOR (versionado en el commit de cada release) declara
+# la migración mínima que debe traer cualquier versión a la que se vuelva. Una versión sin ella
+# reintroduce código incompatible con el esquema ya migrado (p. ej. cancelaciones de Mercado Pago
+# sin verificación financiera): no se activa ni por rollback ni por recuperación automática.
+rollback_floor_of() { # rollback_floor_of <release>: imprime la versión o nada
+  git -C "$1" show HEAD:deploy/release/ROLLBACK_FLOOR 2>/dev/null | tr -d '\r' | grep -xE '[0-9]{14}' | sed -n 1p
+}
+release_has_migration() { # release_has_migration <release> <versión>
+  git -C "$1" ls-tree --name-only HEAD supabase/migrations/ 2>/dev/null | grep -q "^supabase/migrations/$2_"
+}
+UNSAFE_REASON=""
+rollback_target_safe() { # rollback_target_safe <destino> <release-que-declara-piso>...
+  local floor r
+  UNSAFE_REASON=""
+  for r in "${@:2}"; do
+    floor="$(rollback_floor_of "$r")"
+    if [ -z "$floor" ]; then
+      # Archivo presente pero ilegible: falla cerrado.
+      git -C "$r" cat-file -e HEAD:deploy/release/ROLLBACK_FLOOR 2>/dev/null \
+        && { UNSAFE_REASON="ROLLBACK_FLOOR inválido en ${r##*/}"; return 1; }
+      continue
+    fi
+    release_has_migration "$1" "$floor" \
+      || { UNSAFE_REASON="${1##*/} no contiene la migración $floor (piso de rollback de ${r##*/})"; return 1; }
+  done
+  return 0
+}
+
 # Release completa y verificada. Imprime la ruta real; si no, deja el motivo en INVALID_REASON.
 INVALID_REASON=""
 validate_release() { # validate_release <ruta>

@@ -7,6 +7,7 @@ import {
   createMercadoPagoCheckoutFingerprint,
   getMercadoPagoCheckoutAttemptDecision,
   getMercadoPagoReservationPreferenceExpiration,
+  MERCADOPAGO_PREFERENCE_CLAIM_TIMEOUT_MINUTES,
   getPendingCustomerCheckoutOrderAction,
   getStaleMercadoPagoAttemptAction,
   isEconomicallyEquivalentAttempt,
@@ -215,11 +216,26 @@ function createFakeAdmin({ updateMatches = true } = {}) {
     client: {
       from: builder,
       rpc: (name: string, args: unknown) => {
+        if (name === "open_unconfirmed_payment_incidents") return Promise.resolve({ data: [], error: null })
         rpcCalls.push({ name, args })
+        if (name === "cancel_mercadopago_checkout_with_restitution") {
+          // La base real cancela, restituye y audita en UNA transacción
+          // (lib/mercadopago/checkout-cancellation-restitution-db.test.mjs).
+          return Promise.resolve({
+            data: [{ cancelled: updateMatches, credit_restored: 0, credit_movement_id: null, credit_deferred: false, benefit_restored: false }],
+            error: null,
+          })
+        }
         return Promise.resolve({ data: [{ movement_id: null, restored_amount: 0 }], error: null })
       },
     } as never,
   }
+}
+
+/** Argumentos de la baja transaccional (cancel_mercadopago_checkout_with_restitution). */
+function cancellationCall(admin: ReturnType<typeof createFakeAdmin>) {
+  const call = admin.rpcCalls.find((entry) => entry.name === "cancel_mercadopago_checkout_with_restitution")
+  return call?.args as Record<string, unknown> | undefined
 }
 
 function createDependencies({
@@ -232,7 +248,9 @@ function createDependencies({
       if (expireFails) throw new Error("MP no disponible")
       expiredPreferences.push(preferenceId)
     },
-    findPayment: async () => payment,
+    // Búsqueda COMPLETA de Mercado Pago (los casos incompletos/inválidos están
+    // en checkout-supersede-payment-search.test.ts).
+    findPayments: async () => ({ complete: true, payments: payment ? [{ id: 1, ...payment }] : [] }),
   }
   return { dependencies, expiredPreferences }
 }
@@ -286,16 +304,15 @@ test("1-5. preference inicial a $46.000 financiado; Admin baja a $1.000 -> Pagar
   assert.equal(result, "superseded")
   assert.deepEqual(expiredPreferences, ["pref-viejo"])
 
-  const cancel = admin.operations.find(
-    (operation) => operation.table === "ordenes" && operation.kind === "update",
-  )
+  const cancel = cancellationCall(admin)
   assert.ok(cancel)
-  assert.equal((cancel.payload as { estado: string }).estado, "cancelado")
+  assert.equal(cancel.p_payment_status, MERCADOPAGO_SUPERSEDED_PAYMENT_STATUS)
+  assert.equal(cancel.p_audit_action, "mercadopago_checkout_superseded")
   assert.equal(
-    (cancel.payload as { payment_status: string }).payment_status,
-    MERCADOPAGO_SUPERSEDED_PAYMENT_STATUS,
+    admin.operations.some((operation) => operation.table === "ordenes" && operation.kind === "update"),
+    false,
+    "la baja ya no es un UPDATE suelto: va con la restitución en una transacción",
   )
-  assert.equal((cancel.payload as { mercadopago_init_point: null }).mercadopago_init_point, null)
 
   // La nueva orden/preferencia se arma con el total ACTUAL.
   const financedNow = afterPriceChange.quote
@@ -571,10 +588,8 @@ test("21. el snapshot histórico no cambia después y la baja nunca reescribe mo
     currentEconomicFingerprint: evaluate({ unitPrice: 1_000 }).economicFingerprint,
     now: NOW,
   })
-  const cancel = admin.operations.find(
-    (operation) => operation.table === "ordenes" && operation.kind === "update",
-  )
-  const keys = Object.keys(cancel?.payload as object)
+  const keys = Object.keys(cancellationCall(admin) ?? {}).map((key) => key.replace(/^p_/, ""))
+  assert.ok(keys.includes("order_id"))
   for (const forbidden of ["total", "original_total", "external_amount_due", "pricing_snapshot", "shipping_cost_charged"]) {
     assert.ok(!keys.includes(forbidden), `la baja no debe tocar ${forbidden}`)
   }
@@ -626,14 +641,12 @@ test("concurrencia: el UPDATE de baja es condicional (sigue pendiente, sin pago,
     currentEconomicFingerprint: evaluate({ unitPrice: 1_000 }).economicFingerprint,
     now: NOW,
   })
-  const cancel = admin.operations.find(
-    (operation) => operation.table === "ordenes" && operation.kind === "update",
-  )
-  const filters = JSON.stringify(cancel?.filters)
-  assert.match(filters, /\["eq","estado","pendiente"\]/)
-  assert.match(filters, /\["eq","financial_status","pending_payment"\]/)
-  assert.match(filters, /\["in","payment_status",\[/)
-  assert.match(filters, /mercadopago_preference_claimed_at\.is\.null/)
+  // La base re-chequea pendiente/pending_payment/Andreani y estas condiciones
+  // en el mismo instante de la baja (verificado con PostgreSQL real).
+  const cancel = cancellationCall(admin)
+  assert.deepEqual(cancel?.p_supersedable_payment_statuses, ["pending_checkout", "preference_created", "preference_error", "rejected", "cancelled"])
+  assert.equal(cancel?.p_claim_cutoff, new Date(NOW.getTime() - MERCADOPAGO_PREFERENCE_CLAIM_TIMEOUT_MINUTES * 60 * 1000).toISOString())
+  assert.equal(cancel?.p_preference_expired_before, null)
 })
 
 test("la baja devuelve saldo y beneficio de la orden reemplazada para que la misma compra continúe", async () => {
@@ -648,17 +661,12 @@ test("la baja devuelve saldo y beneficio de la orden reemplazada para que la mis
     now: NOW,
   })
 
-  assert.deepEqual(admin.rpcCalls.map((call) => call.name), ["reverse_customer_credit_for_order"])
-  const benefitRestore = admin.operations.find(
-    (operation) => operation.table === "customer_store_benefits" && operation.kind === "update",
-  )
-  assert.ok(benefitRestore)
-  assert.match(JSON.stringify(benefitRestore.filters), /\["eq","used_order_id",501\]/)
-  assert.ok(
-    admin.operations.some(
-      (operation) => operation.table === "order_audit_events" && operation.kind === "insert",
-    ),
-  )
+  // Saldo, beneficio y auditoría van en la MISMA llamada transaccional que la
+  // baja (sin pasos sueltos que puedan fallar después de cancelar). La
+  // restitución efectiva se verifica con PostgreSQL real.
+  assert.deepEqual(admin.rpcCalls.map((call) => call.name), ["cancel_mercadopago_checkout_with_restitution"])
+  assert.equal(cancellationCall(admin)?.p_order_id, 501)
+  assert.equal(admin.operations.filter((operation) => operation.kind !== "select").length, 0)
 })
 
 test("órdenes previas al modelo contado/cuotas conservan su tope de cuotas al renovar la preferencia (sin exclusiones)", () => {
@@ -775,23 +783,11 @@ test("reserva: la baja de la orden de otra sesión queda auditada con su motivo 
     },
   )
   assert.equal(result, "superseded")
-  const cancel = admin.operations.find(
-    (operation) => operation.table === "ordenes" && operation.kind === "update",
-  )
-  // Misma transición que cualquier baja: la cancelación dispara
-  // release_order_stock_reservation (sin cambios) sobre la reserva de A.
-  assert.equal((cancel?.payload as { estado?: string }).estado, "cancelado")
-  assert.equal(
-    (cancel?.payload as { payment_status?: string }).payment_status,
-    MERCADOPAGO_SUPERSEDED_PAYMENT_STATUS,
-  )
-  const audit = admin.operations.find(
-    (operation) => operation.table === "order_audit_events" && operation.kind === "insert",
-  )
-  assert.equal(
-    (audit?.payload as { metadata?: { reason?: string } }).metadata?.reason,
-    "reservation_session_replaced",
-  )
+  // Misma transición que cualquier baja (estado 'cancelado'): la cancelación
+  // dispara release_order_stock_reservation (sin cambios) sobre la reserva de A.
+  const cancel = cancellationCall(admin)
+  assert.equal(cancel?.p_payment_status, MERCADOPAGO_SUPERSEDED_PAYMENT_STATUS)
+  assert.equal((cancel?.p_audit_metadata as { reason?: string }).reason, "reservation_session_replaced")
 })
 
 test("reserva: cambiar entre 1 pago y cuotas en la misma sesión reemplaza el intento, nunca lo trata como reserva vencida", () => {

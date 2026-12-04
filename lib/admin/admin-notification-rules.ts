@@ -16,7 +16,11 @@ import { claimNeedsAdminAttention } from "../orders/claim-attention.ts"
 
 export { claimNeedsAdminAttention }
 import { isClaimVisibleForMode } from "../orders/claim-visibility.ts"
-import { getOpenPaymentIncidents } from "../orders/payment-incidents.ts"
+import {
+  getOpenPaymentIncidents,
+  isUnconfirmedPaymentIncident,
+  isUnconfirmedPaymentMismatch,
+} from "../orders/payment-incidents.ts"
 import {
   getAdminPendingOrderActions,
   type AdminPendingActionsOrder,
@@ -137,7 +141,7 @@ const STALE_THRESHOLD_MS_BY_KIND: Partial<Record<AdminPendingOrderActionKind, nu
 }
 
 /** Acciones que conviven con otra alerta del mismo tipo y pedido: clave propia. */
-const KIND_KEYED_ACTIONS = new Set<AdminPendingOrderActionKind>(["payment_incident", "legacy_credit_note"])
+const KIND_KEYED_ACTIONS = new Set<AdminPendingOrderActionKind>(["payment_incident", "payment_unconfirmed", "legacy_credit_note"])
 
 function actionNotification(
   order: CancellationNotificationOrder,
@@ -200,15 +204,24 @@ export function buildOrderWorkNotifications(
     if (action.kind === "invoice") {
       notifications.push(actionNotification(order, action, "invoice", String(order.paid_at || order.created_at),
         "La factura no se emite automáticamente.", now))
-    } else if (action.kind === "payment_incident") {
-      // Sólo incidentes ABIERTOS: resolver o marcar falso positivo lo baja.
-      // El momento es el del último incidente: uno nuevo vuelve a avisar.
-      const latest = getOpenPaymentIncidents(order.order_audit_events)
+    } else if (action.kind === "payment_incident" || action.kind === "payment_unconfirmed") {
+      // Sólo incidentes ABIERTOS: resolver, marcar falso positivo o (pago sin
+      // confirmar) confirmarse el pago lo baja. El momento es el del último
+      // incidente de su tipo: uno nuevo vuelve a avisar.
+      const unconfirmed = action.kind === "payment_unconfirmed"
+      const open = getOpenPaymentIncidents(order.order_audit_events, order)
+        .filter((event) => isUnconfirmedPaymentIncident(event) === unconfirmed)
+      const latest = open
         .map((event) => String(event.created_at ?? ""))
         .sort()
         .at(-1)
+      const body = !unconfirmed
+        ? "Mercado Pago informó un reintegro o contracargo que BEYONIX no registró."
+        : open.some(isUnconfirmedPaymentMismatch)
+          ? "Mercado Pago informa un pago aprobado que no coincide con el importe del pedido."
+          : "Mercado Pago informa un pago aprobado que BEYONIX todavía no confirmó."
       notifications.push(actionNotification(order, action, "payment", latest || String(order.paid_at || order.created_at),
-        "Mercado Pago informó un reintegro o contracargo que BEYONIX no registró.", now))
+        body, now))
     } else if (action.kind === "legacy_credit_note") {
       notifications.push(actionNotification(order, action, "invoice",
         String(order.refunded_at || order.invoice_created_at || order.created_at),
@@ -345,6 +358,32 @@ export function keepLatestNotificationByOrder(notifications: AdminNotification[]
   }
 
   return [...withoutOrder, ...byOrder.values()].sort(sortByEventDate)
+}
+
+export const PAYMENT_INCIDENTS_UNAVAILABLE_EVENT_KEY = "payment:payment_incidents_unavailable"
+export const PAYMENT_INCIDENTS_UNAVAILABLE_MESSAGE =
+  "No pudimos verificar las incidencias de Mercado Pago. Actualizá la información para volver a consultar."
+
+/**
+ * La consulta de alertas "Pago aprobado pendiente de confirmación" falló: el
+ * estado es desconocido. Es una acción (suma al contador) para que la campana
+ * nunca muestre cero como si estuviera confirmado; desaparece sola cuando una
+ * consulta posterior responde bien.
+ */
+export function buildPaymentIncidentsUnavailableNotification(eventAt: string): AdminNotification {
+  return {
+    id: PAYMENT_INCIDENTS_UNAVAILABLE_EVENT_KEY,
+    type: "payment",
+    eventKey: PAYMENT_INCIDENTS_UNAVAILABLE_EVENT_KEY,
+    eventAt,
+    title: "Incidencias de Mercado Pago sin verificar",
+    body: PAYMENT_INCIDENTS_UNAVAILABLE_MESSAGE,
+    actionLabel: "Actualizar",
+    actionUrl: ADMIN_ROUTES.pedidos,
+    isRead: false,
+    priority: "attention",
+    kind: "action",
+  }
 }
 
 export function keepDistinctOperationalTasks(notifications: AdminNotification[]) {

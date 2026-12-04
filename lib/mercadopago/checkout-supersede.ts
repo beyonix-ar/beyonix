@@ -1,8 +1,6 @@
 import "server-only"
 
-import { reverseCustomerCreditForOrder } from "../customer-credit/server.ts"
-import { restoreStoreBenefitFromSupersededOrder } from "../customer-store-benefits.ts"
-import { appendOrderAuditEvent } from "../orders/order-audit.ts"
+import { loadMercadoPagoOrderLocalPaymentEvidence } from "../orders/unconfirmed-payment-incidents-server.ts"
 import type { createAdminClient } from "../supabase/admin.ts"
 import {
   MERCADOPAGO_PREFERENCE_CLAIM_TIMEOUT_MINUTES,
@@ -10,9 +8,13 @@ import {
   type MercadoPagoCheckoutAttemptRow,
 } from "./checkout-attempt.ts"
 import {
-  findMercadoPagoPaymentForOrder,
+  classifyMercadoPagoOrderPaymentsForCancellation,
+  findMercadoPagoPaymentsForOrder,
   mercadoPagoHeaders,
+  type MercadoPagoOrderPaymentSearch,
 } from "./customer-credit-topups.ts"
+import { cancelMercadoPagoCheckoutWithRestitution } from "./checkout-cancellation.ts"
+import { alertApprovedPaymentPendingConfirmation } from "./unconfirmed-payment-alert.ts"
 
 type AdminClient = ReturnType<typeof createAdminClient>
 
@@ -27,7 +29,6 @@ export const MERCADOPAGO_SUPERSEDABLE_PAYMENT_STATUSES = [
   "cancelled",
 ] as const
 
-const SAFE_PROVIDER_PAYMENT_STATUSES = new Set(["rejected", "cancelled"])
 const ANDREANI_IN_PROGRESS_STATUSES = new Set([
   "claimed",
   "reconciliation_required",
@@ -68,11 +69,12 @@ export interface SupersedeMercadoPagoOrderDependencies {
   /** Vence la preferencia en Mercado Pago para que el link viejo deje de aceptar pagos. */
   expirePreference: (preferenceId: string, now: Date) => Promise<void>
   /**
-   * Último pago de Mercado Pago que pertenece REALMENTE a esta orden (no sólo
-   * con la misma referencia numérica: los ids de orden pueden reutilizarse).
-   * Busca por la referencia canónica de la orden (`order:<uuid>`).
+   * TODOS los pagos de Mercado Pago que pertenecen REALMENTE a esta orden (no
+   * sólo con la misma referencia numérica: los ids de orden pueden
+   * reutilizarse), con la paginación completa y validada. `complete: false`
+   * nunca equivale a "sin pagos".
    */
-  findPayment: (order: SupersedableMercadoPagoOrder) => Promise<{ status: string } | null>
+  findPayments: (order: SupersedableMercadoPagoOrder, now: Date) => Promise<MercadoPagoOrderPaymentSearch>
 }
 
 /**
@@ -104,7 +106,7 @@ export async function expireMercadoPagoPreference(preferenceId: string, now: Dat
 export function createMercadoPagoSupersedeDependencies(): SupersedeMercadoPagoOrderDependencies {
   return {
     expirePreference: expireMercadoPagoPreference,
-    findPayment: (order) => findMercadoPagoPaymentForOrder(order),
+    findPayments: (order, now) => findMercadoPagoPaymentsForOrder(order, now),
   }
 }
 
@@ -119,10 +121,13 @@ export function createMercadoPagoSupersedeDependencies(): SupersedeMercadoPagoOr
  * Orden de operaciones (cada paso cierra una ventana de carrera):
  * 1. Sólo actúa si no hay pago ni generación de preferencia en curso.
  * 2. Vence la preferencia viva en Mercado Pago (el link viejo deja de cobrar).
- * 3. Consulta Mercado Pago: un pago no rechazado/cancelado frena todo.
- * 4. UPDATE condicional atómico (mismo estado que se evaluó; sin claim
- *    vigente). Si otro request ganó la carrera, no se toca nada.
- * 5. Reintegra saldo y libera el beneficio de tienda de esa orden.
+ * 3. Consulta TODOS los pagos de la orden en Mercado Pago: un aprobado o un
+ *    pago no rechazado/cancelado frena todo, y una búsqueda incompleta o
+ *    inválida también ("busy": recuperable, nunca "sin pagos").
+ * 4. Baja condicional (mismo estado que se evaluó; sin claim vigente) con el
+ *    reintegro de saldo, la liberación del beneficio y la auditoría en la
+ *    MISMA transacción (cancel_mercadopago_checkout_with_restitution). Si
+ *    otro request ganó la carrera o la restitución falla, no se toca nada.
  *
  * Si igual llegara un pago aprobado tardío sobre la preferencia vieja, el
  * webhook ya lo trata como `approved_after_cancellation` (auditado, sin
@@ -172,9 +177,9 @@ export async function supersedeStaleMercadoPagoOrder(
     }
   }
 
-  let payment: { status: string } | null
+  let search: MercadoPagoOrderPaymentSearch
   try {
-    payment = await dependencies.findPayment(order)
+    search = await dependencies.findPayments(order, now)
   } catch (error) {
     console.error("MERCADOPAGO_SUPERSEDE_PAYMENT_LOOKUP_ERROR", {
       orderId: order.id,
@@ -183,8 +188,37 @@ export async function supersedeStaleMercadoPagoOrder(
     return "busy"
   }
 
-  if (payment && !SAFE_PROVIDER_PAYMENT_STATUSES.has(payment.status)) {
-    return payment.status === "approved" ? "already_paid" : "payment_in_process"
+  const evidence = classifyMercadoPagoOrderPaymentsForCancellation(search)
+  if (evidence.kind === "approved") {
+    // Pedido pendiente con un aprobado: el webhook todavía no lo confirmó.
+    // Alerta durable e idempotente por pago (nunca lanza ni confirma nada).
+    for (const approved of evidence.approved) {
+      await alertApprovedPaymentPendingConfirmation(admin, order, approved, {
+        now,
+        detectedBy: "mercadopago_checkout_supersede",
+      })
+    }
+    return "already_paid"
+  }
+  if (evidence.kind === "in_process") return "payment_in_process"
+  if (evidence.kind === "incomplete") {
+    console.warn("MERCADOPAGO_SUPERSEDE_PAYMENT_SEARCH_INCOMPLETE", {
+      orderId: order.id,
+      reason: evidence.reason,
+      paymentsRead: evidence.payments.length,
+    })
+    return "busy"
+  }
+
+  // Misma exigencia que el cron: sin evidencia local de cobro (alerta abierta
+  // de pago aprobado o confirmación registrada) no se da de baja.
+  const localEvidence = await loadMercadoPagoOrderLocalPaymentEvidence(admin, order)
+  if (localEvidence.kind !== "none") {
+    console.warn("MERCADOPAGO_SUPERSEDE_LOCAL_PAYMENT_EVIDENCE", {
+      orderId: order.id,
+      evidence: localEvidence.kind,
+    })
+    return localEvidence.kind === "unavailable" ? "busy" : "already_paid"
   }
 
   const cancelledAt = now.toISOString()
@@ -192,60 +226,16 @@ export async function supersedeStaleMercadoPagoOrder(
     now.getTime() - MERCADOPAGO_PREFERENCE_CLAIM_TIMEOUT_MINUTES * 60 * 1000,
   ).toISOString()
 
-  const { data: updated, error: updateError } = await admin
-    .from("ordenes")
-    .update({
-      estado: "cancelado",
-      payment_status: MERCADOPAGO_SUPERSEDED_PAYMENT_STATUS,
-      financial_status: "cancelled",
-      cancelled_at: cancelledAt,
-      mercadopago_init_point: null,
-      mercadopago_preference_claim_token: null,
-      mercadopago_preference_claimed_at: null,
-    } as never)
-    .eq("id", order.id)
-    .eq("payment_method_id", "mercadopago")
-    .eq("estado", "pendiente")
-    .eq("financial_status", "pending_payment")
-    .in("payment_status", [...MERCADOPAGO_SUPERSEDABLE_PAYMENT_STATUSES])
-    .is("andreani_envio_id", null)
-    .or(
-      `mercadopago_preference_claimed_at.is.null,mercadopago_preference_claimed_at.lt."${claimCutoff}"`,
-    )
-    .select("id")
-    .maybeSingle()
-
-  if (updateError) {
-    throw new Error(
-      updateError.message || "No se pudo actualizar la compra anterior.",
-    )
-  }
-
-  // Otro request cambió la orden entre la lectura y este UPDATE (claim,
-  // webhook, otra pestaña que ya la reemplazó): nunca se asume nada.
-  if (!updated) return "busy"
-
-  if (Number(order.credit_balance_used ?? 0) > 0) {
-    await reverseCustomerCreditForOrder(admin, {
-      orderId: order.id,
-      description: "Reintegro de saldo: la compra se actualizó con nuevos precios o condiciones",
-    })
-  }
-
-  if (order.store_benefit_id) {
-    await restoreStoreBenefitFromSupersededOrder(admin, {
-      benefitId: order.store_benefit_id,
-      orderId: order.id,
-    })
-  }
-
-  await appendOrderAuditEvent(admin, {
+  // Baja + reintegro de saldo + liberación del beneficio + auditoría en UNA
+  // transacción de la base (mismo estado que se evaluó; sin claim vigente).
+  // Si la restitución falla, nada se aplica y la orden sigue pendiente.
+  const result = await cancelMercadoPagoCheckoutWithRestitution(admin, {
+    kind: "superseded",
     orderId: order.id,
-    actorType: "system",
-    action: "mercadopago_checkout_superseded",
-    previousStatus: "pending_payment",
-    newStatus: "cancelled",
-    metadata: {
+    cancelledAt,
+    supersedablePaymentStatuses: MERCADOPAGO_SUPERSEDABLE_PAYMENT_STATUSES,
+    claimCutoff,
+    auditMetadata: {
       reason,
       previousTotal: order.total ?? null,
       previousExternalAmountDue: order.external_amount_due ?? null,
@@ -254,6 +244,10 @@ export async function supersedeStaleMercadoPagoOrder(
       preferenceExpired: preferenceMayStillBeLive,
     },
   })
+
+  // Otro request cambió la orden entre la lectura y la baja (claim, webhook,
+  // otra pestaña que ya la reemplazó): nunca se asume nada.
+  if (!result.cancelled) return "busy"
 
   return "superseded"
 }

@@ -87,13 +87,14 @@ export async function auditMercadoPagoRefundsForOrder(
   return { unknown, recorded }
 }
 
-/** Contracargo: una sola alerta por pago, aunque el webhook se repita. */
+/** Contracargo: una sola alerta por pago, aunque el webhook se repita. true = alerta nueva. */
 export async function recordMercadoPagoChargebackIncident(admin: AdminClient, orderId: number, paymentId: string) {
-  const { error } = await admin.rpc("record_mercadopago_payment_incident", {
+  const { data, error } = await admin.rpc("record_mercadopago_payment_incident", {
     p_order_id: orderId,
     p_action: "mp_chargeback_detected",
     p_incident_key: `mp_chargeback:${paymentId}`,
     p_metadata: { paymentId, reason: "chargeback_requires_manual_resolution" },
   })
   if (error) throw new Error(`MERCADOPAGO_CHARGEBACK_INCIDENT_PERSIST_FAILED: ${error.message}`)
+  return data === true
 }

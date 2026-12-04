@@ -13,24 +13,41 @@ const webhook = readFileSync(
 ).replace(/\r\n/g, "\n")
 const branchStart = webhook.indexOf("if (isMercadoPagoOrderAlreadyConfirmed(orderRow)) {")
 const confirmedBranch = webhook.slice(branchStart, webhook.indexOf("return NextResponse.json({ ok: true, duplicated: true })", branchStart))
+// Procesamiento común del webhook y de la conciliación periódica (sin webhook).
+const reversal = readFileSync(new URL("./post-confirmation-reversal.ts", import.meta.url), "utf8").replace(/\r\n/g, "\n")
+const reversalSql = readFileSync(
+  new URL("../../supabase/migrations/20261203155000_mercadopago_confirmed_payment_reversal_reconciliation.sql", import.meta.url),
+  "utf8",
+).replace(/\r\n/g, "\n")
 
 test("la reversa post-confirmación sigue idempotente y sólo para el mismo pago", () => {
-  assert.match(confirmedBranch, /const samePayment = orderRow\.payment_id === String\(payment\.id\)/)
-  assert.match(confirmedBranch, /POST_CONFIRMATION_REVERSAL_STATUSES\.has\(payment\.status\)\s*&&\s*\n\s*orderRow\.payment_status !== payment\.status/)
-  assert.match(confirmedBranch, /\.neq\("payment_status", payment\.status\)/)
+  assert.match(confirmedBranch, /await processMercadoPagoPostConfirmationReversal\(supabase, orderRow, payment, \{\s*\n\s*detectedBy: "mercadopago_webhook",/)
+  assert.match(reversal, /if \(order\.payment_id !== paymentId\) return \{ kind: "other_payment" \}/)
+  assert.match(reversal, /POST_CONFIRMATION_REVERSAL_STATUSES\.has\(payment\.status\) && order\.payment_status !== payment\.status/)
+  // Estado + auditoría en una transacción con la fila bloqueada; repetido = already_recorded.
+  assert.match(reversalSql, /where id = p_order_id for update;[\s\S]*?is not distinct from p_payment_status then\s*\n\s*return 'already_recorded';[\s\S]*?update public\.ordenes set payment_status[\s\S]*?insert into public\.order_audit_events/)
+})
+
+test("si la reversa no se persiste (p. ej. mantenimiento), lanza: 500 y Mercado Pago reintenta", () => {
+  assert.match(reversal, /if \(error\) throw new Error\(`MERCADOPAGO_REVERSAL_PERSIST_FAILED: \$\{error\.message\}`\)/)
+  assert.match(reversal, /if \(data !== "recorded" && data !== "already_recorded"\) \{\s*\n\s*throw new Error/)
+  assert.doesNotMatch(confirmedBranch, /catch/, "el webhook no atrapa la falla: responde 500")
 })
 
 test("los refunds se auditan aunque el pago siga 'approved' (reintegro parcial) y nunca con un POST", () => {
-  assert.match(confirmedBranch, /else if \(samePayment && hasMercadoPagoRefundSignal\(payment\)\) \{/)
-  assert.match(confirmedBranch, /auditMercadoPagoRefundsForOrder\(supabase, \{ orderId, payment \}\)/)
-  assert.ok(confirmedBranch.indexOf("auditMercadoPagoRefundsForOrder") > confirmedBranch.indexOf('if (samePayment && payment.status === "charged_back")'),
+  assert.match(reversal, /if \(payment\.status === "refunded"\) return "total_refund"\s*\n\s*return hasMercadoPagoRefundSignal\(payment\) \? "partial_refund" : null/)
+  assert.match(reversal, /\} else \{[\s\S]*?\(options\.auditRefunds \?\? auditMercadoPagoRefundsForOrder\)\(admin, \{ orderId: order\.id, payment \}\)/)
+  assert.ok(reversal.indexOf("auditMercadoPagoRefundsForOrder)(admin") > reversal.indexOf("statusRecorded = data === \"recorded\""),
     "la auditoría está fuera del bloque que sólo corre al cambiar payment.status")
-  assert.doesNotMatch(webhook, /createMercadoPagoRefund|refundMercadoPagoOrderPayment/, "el webhook nunca hace POST de refund")
+  for (const source of [webhook, reversal]) {
+    assert.doesNotMatch(source, /createMercadoPagoRefund|refundMercadoPagoOrderPayment/, "nunca hace POST de refund")
+  }
 })
 
 test("contracargo: incidente único por pago, nunca financial_status ni conciliación como refund propio", () => {
-  assert.match(confirmedBranch, /if \(samePayment && payment\.status === "charged_back"\) \{[\s\S]*recordMercadoPagoChargebackIncident\(supabase, orderId, String\(payment\.id\)\)/)
-  assert.doesNotMatch(confirmedBranch, /financial_status:\s*"refunded"/)
+  assert.match(reversal, /if \(reversal === "chargeback"\) \{[\s\S]*?recordMercadoPagoChargebackIncident\(admin, order\.id, paymentId\)/)
+  assert.doesNotMatch(reversal, /financial_status:/)
+  assert.doesNotMatch(reversalSql, /set financial_status|financial_status =/)
 })
 
 test("no se debilitó ninguna protección existente: firma HMAC, replay, reconsulta real y validación de monto/ARS", () => {

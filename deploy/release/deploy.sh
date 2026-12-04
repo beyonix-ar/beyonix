@@ -232,6 +232,7 @@ if [ "$MODE" = rollback ]; then
       exit 0 ;;
     3) echo "Error: la versión destino no respondió; se mantuvo la versión que estaba." ;;
     4) echo "ALERTA CRÍTICA: BEYONIX puede estar caído. Revisar el VPS de inmediato (pm2 list / pm2 logs beyonix)." ;;
+    6) echo "Rechazado: $(sed -n 's/^SIN ROLLBACK SEGURO: //p' <<< "$OUT" | sed -n 1p)" ;;
     255) echo "Error: se perdió la conexión con el VPS. Consultá el resultado con: .\\deploy-beyonix.ps1 -Estado" ;;
     *) echo "Error: no se pudo volver a la versión anterior. Motivo: $(first_stop)" ;;
   esac
@@ -462,6 +463,7 @@ if [ "$SWITCH_RC" = 255 ]; then
     ACTIVADA_SIN_SAVE) SWITCH_RC=5 ;;
     ROLLBACK_OK) SWITCH_RC=3 ;;
     CRITICO) SWITCH_RC=4 ;;
+    FALLIDA_SIN_ROLLBACK_SEGURO) SWITCH_RC=6 ;;
     *) echo "Error: se perdió la conexión con el VPS durante la activación. El VPS termina solo la activación o la reversión."
        echo "Consultá el resultado con: .\\deploy-beyonix.ps1 -Estado"
        echo "Detalle: $(winlog)"; exit 2 ;;
@@ -473,6 +475,10 @@ case "$SWITCH_RC" in
      echo "Detalle: $(winlog)"; exit 1 ;;
   4) echo "ALERTA CRÍTICA: la versión nueva falló y la anterior no respondió. BEYONIX puede estar caído."
      echo "Revisar el VPS de inmediato (pm2 list / pm2 logs beyonix)."
+     echo "Detalle: $(winlog)"; exit 2 ;;
+  6) echo "ALERTA: la versión nueva falló y la anterior está por debajo del piso de rollback (ROLLBACK_FLOOR): no se reactivó."
+     grep -E '^(SIN ROLLBACK SEGURO|VERSIÓN NUEVA|ALERTA)' <<< "$OUT" | sed 's/^/  /'
+     echo "Mantener el mantenimiento activo y corregir hacia adelante (README del rollout)."
      echo "Detalle: $(winlog)"; exit 2 ;;
   *) abort "no se activó la versión nueva ($(first_stop))" ;;
 esac
@@ -495,6 +501,8 @@ if [ "$pub" != 1 ]; then
   remote remote-rollback.sh "$DEPLOY_ID" "$RELEASE" "$ACTIVE"
   case $? in
     0|5) echo "Error: se recuperó la versión anterior (el sitio público no confirmó la versión nueva)." ;;
+    6) echo "ALERTA: el sitio público no confirmó la versión nueva y la anterior está por debajo del piso de rollback: no se reactivó."
+       echo "Mantener el mantenimiento activo y corregir hacia adelante (README del rollout)." ;;
     *) echo "ALERTA: el sitio público no confirmó la versión nueva y el rollback automático no se completó ($(first_stop))."
        echo "Revisar con: .\\deploy-beyonix.ps1 -Estado" ;;
   esac

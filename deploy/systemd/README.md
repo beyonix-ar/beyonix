@@ -313,6 +313,29 @@ a estos archivos (backups de las unidades previas en `/root/*.bak-*`); ya ningun
 unidad usa `cron.env`. `lib/security/systemd-cron-units.test.ts` exige el patrón en
 todas las unidades del repo.
 
+Respuesta de `/api/cron/expire-mercadopago-orders` (`curl --fail` sólo distingue 2xx de
+error; el cuerpo JSON trae `status`, `stopReason`, `pendingProcessing` y las métricas
+`expired`, `examined`, `protectedOrders`, `incompletePaymentSearches`, `incidentsRecorded`,
+`incidentFailures`, `orderErrors`, `progressPersisted`):
+
+| HTTP | `status` | Significado |
+|---|---|---|
+| 200 | `complete` | Recorrido completo, todo verificado. |
+| 200 | `partial` | Todo lo examinado se verificó; se cortó por tope de pedidos/tiempo y la próxima corrida continúa desde el cursor. |
+| 503 | `degraded` | Algún pedido quedó sin verificar (búsqueda de pagos incompleta o inválida) o una alerta de pago aprobado no se registró. Nada se canceló sin evidencia; esos pedidos se reintentan en la próxima vuelta. |
+| 500 | `failed` | Corrida interrumpida por la base (al listar o al cancelar) o avance del cursor sin confirmar. |
+
+`topups` informa la conciliación de cargas de saldo (`status` con los mismos valores,
+`examined`, `credited`, `expired`, `reconciled`, `protectedTopups`,
+`incompletePaymentSearches`, `unverifiableTopups`, `incidentsRecorded`, `errors`). Una
+carga sólo se cancela con una búsqueda completa en Mercado Pago sin pagos aprobados ni en
+curso; las cargas sin conciliar se reintentan con backoff y las incidencias quedan en
+`customer_credit_topup_payment_incidents` (campana de Admin). El código HTTP refleja el
+peor estado entre pedidos y cargas.
+
+Un 503/500 repetido en `journalctl -u beyonix-expire-mercadopago-orders` indica una
+conciliación financiera que no se está completando y requiere revisión.
+
 Reinstalar (en la VPS, desde `~/apps/beyonix`):
 
 ```bash

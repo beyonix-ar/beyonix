@@ -11,6 +11,7 @@ import {
   type AdminNotificationGroups,
   type AdminNotificationTone,
 } from "@/lib/admin/admin-notifications"
+import { PAYMENT_INCIDENTS_UNAVAILABLE_EVENT_KEY } from "@/lib/admin/admin-notification-rules"
 import {
   ADMIN_ATTENTION_WARNING,
   ADMIN_SENSITIVE_DANGER,
@@ -130,6 +131,11 @@ export function AdminNotificationBell({
   const handleNotificationClick = async (notification: AdminNotification) => {
     clearCloseTimer()
     setOpen(false)
+    // Incidencias de Mercado Pago sin verificar: "Actualizar" vuelve a consultar.
+    if (notification.eventKey === PAYMENT_INCIDENTS_UNAVAILABLE_EVENT_KEY && onRetry) {
+      onRetry()
+      return
+    }
     if (
       notification.type !== "payment" &&
       notification.type !== "shipping" &&

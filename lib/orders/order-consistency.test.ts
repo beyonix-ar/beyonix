@@ -187,10 +187,25 @@ test("8 · webhook repetido / refresh: no duplica la alerta", () => {
   const twice = [...buildOrderWorkNotifications(bx1002), ...buildOrderWorkNotifications(bx1002)]
   assert.equal(dedupeNotifications(twice).length, buildOrderWorkNotifications(bx1002).length, "releer el mismo pedido no duplica")
 
-  // El webhook sólo registra la reversa una vez: el UPDATE condicional
-  // (payment_status distinto) es el que habilita a auditar el incidente.
-  const webhook = readFileSync("app/api/mercadopago/webhook/route.ts", "utf8")
-  assert.match(webhook, /\.neq\("payment_status", payment\.status\)[\s\S]{0,400}else if \(reversalUpdated\)/)
+  // La reversa (webhook o conciliación) se registra una sola vez: con la fila
+  // del pedido bloqueada, sólo un payment_status distinto se actualiza y
+  // audita, en la misma transacción; un error lanza y nada queda a medias.
+  const sql = readFileSync("supabase/migrations/20261203155000_mercadopago_confirmed_payment_reversal_reconciliation.sql", "utf8")
+  const fn = sql.slice(sql.indexOf("create or replace function public.record_mercadopago_payment_reversal("), sql.indexOf("$$;", sql.indexOf("record_mercadopago_payment_reversal(")))
+  const order = [
+    "from public.ordenes where id = p_order_id for update;",
+    "if v_order.payment_status is not distinct from p_payment_status then",
+    "return 'already_recorded';",
+    "update public.ordenes set payment_status = p_payment_status where id = p_order_id;",
+    "'payment_refunded_by_provider'",
+    "return 'recorded';",
+  ].map((marker) => {
+    assert.equal(fn.split(marker).length, 2, `marcador único: ${marker}`)
+    return fn.indexOf(marker)
+  })
+  assert.deepEqual([...order].sort((a, b) => a - b), order, "fila bloqueada ⇒ ya registrado sin cambios; si no, estado + auditoría")
+  const reversal = readFileSync("lib/mercadopago/post-confirmation-reversal.ts", "utf8")
+  assert.match(reversal, /if \(error\) throw new Error\(`MERCADOPAGO_REVERSAL_PERSIST_FAILED/)
 })
 
 test("11 · filtro de archivados del listado Admin", () => {

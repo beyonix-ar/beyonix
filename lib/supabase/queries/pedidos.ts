@@ -54,6 +54,7 @@ export async function getPedidos({
     pedidos?: SupabasePedido[]
     total?: number
     error?: string
+    paymentIncidentsStatus?: "ok" | "unavailable"
   }
 
   if (!response.ok) {
@@ -63,6 +64,8 @@ export async function getPedidos({
   return {
     pedidos: data.pedidos ?? [],
     total: Number(data.total ?? data.pedidos?.length ?? 0),
+    // Sólo en la vista de notificaciones para Admin/Super Admin.
+    paymentIncidentsStatus: data.paymentIncidentsStatus ?? null,
   }
 }
 

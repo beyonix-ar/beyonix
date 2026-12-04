@@ -17,6 +17,23 @@ test("la ruta conserva la RPC normal y reserva la cancelación forzada para Supe
   assert.match(ROUTE, /\.rpc\("admin_cancel_order",/)
 })
 
+test("P1 n.º 4: una restitución de saldo no verificada se informa sin cancelar ni exponer el error técnico", () => {
+  assert.match(ROUTE, /message\.includes\("CREDIT_RESTITUTION_NOT_VERIFIED"\)[\s\S]*?El pedido no se canceló[\s\S]*?status: 409/)
+})
+
+test("P1 n.º 6: Admin y Super Admin verifican Mercado Pago ANTES de la RPC y un aprobado, en curso o no verificable no cancela", () => {
+  const check = ROUTE.indexOf("verifyMercadoPagoBeforeAdminCancellation(auth.admin, orderId, auth.user.id)")
+  assert.ok(check > 0)
+  assert.ok(check < ROUTE.indexOf('.rpc("super_admin_cancel_order"') && check < ROUTE.indexOf('.rpc("admin_cancel_order"'))
+  assert.match(ROUTE, /mercadoPagoCheck\.kind === "approved_payment"[\s\S]*?No se canceló[\s\S]*?status: 409/)
+  assert.match(ROUTE, /mercadoPagoCheck\.kind === "payment_in_process"[\s\S]*?status: 409/)
+  assert.match(ROUTE, /mercadoPagoCheck\.kind === "unverified"[\s\S]*?No se canceló[\s\S]*?status: 503/)
+  // Un fallo inesperado de la verificación también falla cerrado.
+  assert.match(ROUTE, /catch \(error\) \{[\s\S]*?mercadoPagoCheck = \{ kind: "unverified", reason: "provider_error" \}/)
+  assert.match(ROUTE, /message\.includes\("MERCADOPAGO_PAYMENT_EVIDENCE_PRESENT"\)[\s\S]*?status: 409/)
+  assert.match(ROUTE, /message\.includes\("MERCADOPAGO_VERIFICATION_REQUIRED"\)[\s\S]*?status: 409/)
+})
+
 test("3/4/13. la RPC lockea la fila (for update) antes de decidir -- dos requests simultáneos serializan, el segundo ve el estado ya cancelado", () => {
   assert.match(
     MIGRATION,
@@ -44,7 +61,8 @@ test("6. pedido pagado NO genera un refund automático de Mercado Pago -- sólo 
   assert.doesNotMatch(MIGRATION, /mercadopago/i)
   assert.doesNotMatch(MIGRATION, /begin_mercadopago_order_refund/)
   assert.match(MIGRATION, /v_next_financial_status := case\s*when v_action = 'cancel' then 'refund_pending'/)
-  assert.doesNotMatch(ROUTE, /mercadopago/i)
+  // La ruta consulta Mercado Pago (P1 n.º 6) pero nunca inicia un reembolso.
+  assert.doesNotMatch(ROUTE, /refund/i)
 })
 
 test("7. nunca toca transfer_matched_payment_id -- una transferencia ya claimeada no queda liberada para otra compra", () => {

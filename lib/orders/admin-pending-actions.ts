@@ -20,11 +20,16 @@ import { claimNeedsAdminAttention } from "./claim-attention.ts"
 import { getCreditNoteState } from "./credit-note-state.ts"
 import { andreaniHandedOverAt } from "./dispatch-cutoff.ts"
 import { isOrderPaymentConfirmed } from "./order-payment-status.ts"
-import { getOpenPaymentIncidents, type PaymentIncidentAuditEvent } from "./payment-incidents.ts"
+import {
+  getOpenPaymentIncidents,
+  isUnconfirmedPaymentIncident,
+  type PaymentIncidentAuditEvent,
+} from "./payment-incidents.ts"
 
 export type AdminPendingOrderActionKind =
   | "payment_review"
   | "payment_conflict"
+  | "payment_unconfirmed"
   | "payment_incident"
   | "legacy_credit_note"
   | "cancellation_request"
@@ -118,6 +123,8 @@ export interface AdminPendingActionsOrder extends CancellationNextActionOrder {
   invoice_number?: number | string | null
   invoice_point?: number | string | null
   order_audit_events?: PaymentIncidentAuditEvent[] | null
+  payment_id?: string | number | null
+  payment_confirmed_at?: string | null
 }
 
 export interface AdminOrderWork {
@@ -163,6 +170,7 @@ const CANCELLATION_FLOW_FINANCIAL_STATUSES = new Set([
 export const ADMIN_PENDING_ACTION_LABELS: Record<AdminPendingOrderActionKind, string> = {
   payment_review: "Revisar pago",
   payment_conflict: "Resolver pago",
+  payment_unconfirmed: "Pago aprobado pendiente de confirmación",
   payment_incident: "Revisar incidente de pago",
   legacy_credit_note: "Emitir nota de crédito",
   cancellation_request: "Resolver cancelación",
@@ -184,6 +192,7 @@ export const ADMIN_PENDING_ACTION_LABELS: Record<AdminPendingOrderActionKind, st
 const ACTION_PRIORITY: Record<AdminPendingOrderActionKind, AdminPendingActionPriority> = {
   payment_review: 2,
   payment_conflict: 1,
+  payment_unconfirmed: 1,
   payment_incident: 1,
   legacy_credit_note: 1,
   cancellation_request: 1,
@@ -364,9 +373,12 @@ export function getAdminOrderWork(order: AdminPendingActionsOrder): AdminOrderWo
   // ── Pago ──
   if (needsTransferPaymentReview(order)) add("payment_review", orderHref(order, "pago"))
   if (hasUnresolvedPaymentConflict(order)) add("payment_conflict", orderHref(order, "pago"))
-  // Reintegro externo o contracargo sin resolver (los marcados como falso
-  // positivo o resueltos siguen en el historial, pero ya no son tarea).
-  if (getOpenPaymentIncidents(order.order_audit_events).length) add("payment_incident", orderHref(order, "pago"))
+  // Incidentes de pago sin resolver (los marcados como falso positivo o
+  // resueltos siguen en el historial, pero ya no son tarea). El pago aprobado
+  // sin confirmar tiene su propia tarea y se cierra solo al confirmarse.
+  const openIncidents = getOpenPaymentIncidents(order.order_audit_events, order)
+  if (openIncidents.some(isUnconfirmedPaymentIncident)) add("payment_unconfirmed", orderHref(order, "pago"))
+  if (openIncidents.some((event) => !isUnconfirmedPaymentIncident(event))) add("payment_incident", orderHref(order, "pago"))
   // NC obligatoria de un caso heredado (reintegro anterior a la factura).
   if (getCreditNoteState(order).emitAction === "legacy") add("legacy_credit_note", orderHref(order, "cancelacion"))
 
