@@ -23,6 +23,9 @@ async function setup(invoiceEnvironment = "homologation") {
   await db.exec(read("lib/arca/fixtures/arca-credit-note-schema.sql"))
   await db.exec(read("supabase/migrations/20260927110000_arca_credit_note_hardening.sql"))
   await db.exec(read("supabase/migrations/20260927120000_arca_environment_isolation.sql"))
+  // Receptor fiscal (la NC copia el de su factura): 20261205120000 / 20261205121000.
+  await db.exec(read("supabase/migrations/20261205120000_arca_invoice_fiscal_receiver.sql"))
+  await db.exec(read("supabase/migrations/20261205121000_arca_credit_note_fiscal_receiver.sql"))
   await db.query("select set_config('request.jwt.claim.role','service_role',false)")
   // Pedido con su Factura C 3-57 autorizada en el ambiente indicado.
   await db.query(
@@ -492,6 +495,64 @@ test("13. datos existentes: NC con comprobante quedan como homologation; sin nú
       (await db.query<{ env: string }>("select invoice_arca_environment as env from ordenes where id=1")).rows[0].env,
       "homologation",
     )
+  } finally {
+    await db.close()
+  }
+})
+
+test("14. receptor de la NC = el de su Factura C (CUIT); sin captura en la factura = 99/0/5 como se emitió", async () => {
+  const db = await setup()
+  const { arca, requests } = recordingArca()
+  try {
+    // Factura emitida a un CUIT (captura de 20261205120000).
+    // Siembra de la factura ya autorizada con su captura (la guarda la protege después).
+    await db.query("alter table ordenes disable trigger ab_guard_invoice_receiver_snapshot")
+    await db.query(`update ordenes set invoice_receiver_doc_type=80, invoice_receiver_doc_number=20111111112,
+      invoice_receiver_name='Compañía Ñandú S.A.', invoice_receiver_vat_condition=6, invoice_receiver_source='admin' where id=1`)
+    await db.query("alter table ordenes enable trigger ab_guard_invoice_receiver_snapshot")
+    const id = await reserveNote(db, 300)
+    assert.equal((await emit(db, arca, id)).status, "authorized")
+    assert.deepEqual(requests[0].receiver, { docType: 80, docNumber: 20111111112, vatCondition: 6 })
+    const row = await note(db, id)
+    assert.equal(Number(row.receiver_doc_type), 80)
+    assert.equal(row.receiver_name, "Compañía Ñandú S.A.")
+    await assert.rejects(db.query("update order_credit_notes set receiver_name='Otra' where id=$1", [id]), /CREDIT_NOTE_RECEIVER_IMMUTABLE/)
+  } finally {
+    await db.close()
+  }
+
+  const legacy = await setup()
+  const legacyArca = recordingArca()
+  try {
+    const id = await reserveNote(legacy, 300)
+    assert.equal((await emit(legacy, legacyArca.arca, id)).status, "authorized")
+    assert.deepEqual(legacyArca.requests[0].receiver, { docType: 99, docNumber: 0, vatCondition: 5 })
+  } finally {
+    await legacy.close()
+  }
+})
+
+test("15. NC cuyo número existe en ARCA con OTRO receptor -> revisión manual, sin adoptar ni re-emitir", async () => {
+  const db = await setup()
+  const { arca } = recordingArca()
+  try {
+    // Siembra de la factura ya autorizada con su captura (la guarda la protege después).
+    await db.query("alter table ordenes disable trigger ab_guard_invoice_receiver_snapshot")
+    await db.query(`update ordenes set invoice_receiver_doc_type=80, invoice_receiver_doc_number=20111111112,
+      invoice_receiver_name='Empresa SA', invoice_receiver_vat_condition=1, invoice_receiver_source='admin' where id=1`)
+    await db.query("alter table ordenes enable trigger ab_guard_invoice_receiver_snapshot")
+    const id = await reserveNote(db, 300)
+    arca.next.push("down")
+    await emit(db, arca, id)
+    const requested = Number((await note(db, id)).voucher_number)
+    arca.vouchers.set(requested, {
+      total: 300, cae: "AJENO", caeDue: "20261010", date: "20260927", associated: [ASSOCIATED],
+      docType: 96, docNumber: 30111222, vatCondition: 5,
+    })
+    const result = await emit(db, arca, id)
+    assert.equal(result.status === "failed" && result.outcome, "manual_review")
+    assert.equal((await note(db, id)).cae, null)
+    assert.equal(arca.requests, 1, "no se pidió otro CAE")
   } finally {
     await db.close()
   }

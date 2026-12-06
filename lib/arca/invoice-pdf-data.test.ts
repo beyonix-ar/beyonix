@@ -44,6 +44,7 @@ test("factura emitida conserva descripción, variante, cantidad y precio tras re
     id: 1, total, invoice_number: 1, invoice_point: 1, invoice_cae: "86390927873264",
     invoice_cae_due: "2026-10-13", invoice_created_at: "2026-10-03T12:00:00-03:00",
     arca_environment: "production", orden_items: afterDeletion,
+    receiver: { docType: 99, docNumber: 0, name: null, vatCondition: 5 },
   } satisfies InvoicePdfOrder
   const lines = buildInvoiceDetailLines(document)
   assert.equal(lines[0].label, "Camisa original")

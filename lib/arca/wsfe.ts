@@ -20,10 +20,13 @@ export function getArcaEnvironment(): ArcaEnvironment {
   return getConfiguredArcaEnvironment()
 }
 
+/**
+ * El titular de BEYONIX es monotributista: sólo emite Factura C y Nota de
+ * Crédito C. El receptor (CUIT, condición frente al IVA) nunca cambia el tipo.
+ */
 export const FACTURA_C_TYPE = 11
 export const NOTA_CREDITO_C_TYPE = 13
-export const CONSUMIDOR_FINAL_DOC_TYPE = 99
-export const CONSUMIDOR_FINAL_VAT_CONDITION = 5
+export type BeyonixVoucherType = typeof FACTURA_C_TYPE | typeof NOTA_CREDITO_C_TYPE
 
 interface ArcaMessage {
   Code: string
@@ -32,15 +35,22 @@ interface ArcaMessage {
 
 export interface FecaeRequest {
   pointOfSale: number
-  voucherType?: number
+  voucherType?: BeyonixVoucherType
   voucherNumber: number
   voucherDate: string
   total: number
-  documentType?: number
-  documentNumber?: number
-  receiverVatCondition?: number
+  /**
+   * Receptor fiscal: obligatorio. Nunca hay un receptor por defecto: la
+   * factura usa el resuelto en lib/arca/fiscal-receiver.ts y la NC el de su
+   * factura original (copiado por la base).
+   */
+  receiver: {
+    docType: number
+    docNumber: number
+    vatCondition: number
+  }
   associatedVoucher?: {
-    voucherType: number
+    voucherType: typeof FACTURA_C_TYPE
     pointOfSale: number
     voucherNumber: number
     voucherDate?: string | null
@@ -66,6 +76,12 @@ export interface AuthorizedVoucher {
   cae?: string | null
   caeDueDate?: string | null
   result?: string | null
+  /** Receptor y moneda tal como los informa ARCA (null si no vinieron). */
+  docType?: number | null
+  docNumber?: number | null
+  receiverVatCondition?: number | null
+  currency?: string | null
+  currencyRate?: number | null
   /** CbtesAsoc tal como los informa ARCA (vacío si el comprobante no tiene). */
   associatedVouchers?: AssociatedVoucherRef[]
 }
@@ -106,6 +122,20 @@ function formatAmount(value: number) {
   }
 
   return value.toFixed(2)
+}
+
+/** El receptor viaja tal cual se capturó: nunca se completa con un default. */
+function assertReceiver(receiver: FecaeRequest["receiver"] | undefined) {
+  if (
+    !receiver ||
+    !Number.isInteger(receiver.docType) ||
+    !Number.isSafeInteger(receiver.docNumber) ||
+    receiver.docNumber < 0 ||
+    !Number.isInteger(receiver.vatCondition)
+  ) {
+    throw new Error("Falta el receptor fiscal del comprobante.")
+  }
+  return receiver
 }
 
 function buildAssociatedVoucherXml(request: FecaeRequest) {
@@ -300,12 +330,26 @@ export async function feCompConsultar(
     throw new ArcaWsError("ARCA no pudo consultar el comprobante autorizado.", errors)
   }
 
-  const voucher = result?.ResultGet
+  return parseConsultedVoucher(result?.ResultGet, pointOfSale, voucherNumber, voucherType)
+}
+
+/** Comprobante tal como lo informa FECompConsultar (ResultGet). */
+export function parseConsultedVoucher(
+  voucher: any,
+  pointOfSale: number,
+  voucherNumber: number,
+  voucherType: number,
+): AuthorizedVoucher {
   const voucherDate = String(voucher?.CbteFch ?? "")
   if (!/^\d{8}$/.test(voucherDate)) {
     throw new ArcaWsError("ARCA devolvió una fecha de comprobante inválida.")
   }
   const total = Number(voucher?.ImpTotal)
+  const optionalNumber = (value: unknown) => {
+    if (value === undefined || value === null || String(value).trim() === "") return null
+    const parsed = Number(value)
+    return Number.isFinite(parsed) ? parsed : null
+  }
 
   return {
     pointOfSale,
@@ -316,6 +360,11 @@ export async function feCompConsultar(
     cae: voucher?.CodAutorizacion ? String(voucher.CodAutorizacion) : null,
     caeDueDate: voucher?.FchVto ? String(voucher.FchVto) : null,
     result: voucher?.Resultado ? String(voucher.Resultado) : null,
+    docType: optionalNumber(voucher?.DocTipo),
+    docNumber: optionalNumber(voucher?.DocNro),
+    receiverVatCondition: optionalNumber(voucher?.CondicionIVAReceptorId),
+    currency: voucher?.MonId ? String(voucher.MonId).trim() : null,
+    currencyRate: optionalNumber(voucher?.MonCotiz),
     associatedVouchers: asArray<any>(voucher?.CbtesAsoc?.CbteAsoc).map((item) => ({
       voucherType: Number(item?.Tipo),
       pointOfSale: Number(item?.PtoVta),
@@ -324,18 +373,24 @@ export async function feCompConsultar(
   }
 }
 
-export async function fecaeSolicitar(request: FecaeRequest): Promise<FecaeResult> {
+/** Cuerpo de FECAESolicitar. Sin receptor explícito lanza: nunca hay uno por defecto. */
+export function buildFecaeRequestXml(request: FecaeRequest) {
   const voucherType = request.voucherType ?? FACTURA_C_TYPE
-  const documentType = request.documentType ?? CONSUMIDOR_FINAL_DOC_TYPE
-  const documentNumber = request.documentNumber ?? 0
-  const receiverVatCondition =
-    request.receiverVatCondition ?? CONSUMIDOR_FINAL_VAT_CONDITION
+  // Defensa en tiempo de ejecución: sólo Factura C sin asociado o NC C asociada a una Factura C.
+  const associatedType = request.associatedVoucher?.voucherType
+  if (
+    (voucherType !== FACTURA_C_TYPE && voucherType !== NOTA_CREDITO_C_TYPE) ||
+    (voucherType === FACTURA_C_TYPE && associatedType !== undefined) ||
+    (voucherType === NOTA_CREDITO_C_TYPE && associatedType !== FACTURA_C_TYPE)
+  ) {
+    throw new Error("BEYONIX sólo emite Factura C y Nota de Crédito C asociada a una Factura C.")
+  }
+  const { docType: documentType, docNumber: documentNumber, vatCondition: receiverVatCondition } =
+    assertReceiver(request.receiver)
   const total = formatAmount(request.total)
   const associatedVoucherXml = buildAssociatedVoucherXml(request)
 
-  const result = await callWsfe(
-    "FECAESolicitar",
-    `<ar:FeCAEReq>
+  return `<ar:FeCAEReq>
       <ar:FeCabReq>
         <ar:CantReg>1</ar:CantReg>
         <ar:PtoVta>${request.pointOfSale}</ar:PtoVta>
@@ -361,8 +416,11 @@ export async function fecaeSolicitar(request: FecaeRequest): Promise<FecaeResult
           ${associatedVoucherXml}
         </ar:FECAEDetRequest>
       </ar:FeDetReq>
-    </ar:FeCAEReq>`,
-  )
+    </ar:FeCAEReq>`
+}
+
+export async function fecaeSolicitar(request: FecaeRequest): Promise<FecaeResult> {
+  const result = await callWsfe("FECAESolicitar", buildFecaeRequestXml(request))
   const errors = parseMessages(result?.Errors, "Err")
   const detail = asArray<any>(result?.FeDetResp?.FECAEDetResponse)[0]
   const observations = parseMessages(detail?.Observaciones, "Obs")

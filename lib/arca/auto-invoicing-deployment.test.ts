@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { readFileSync } from "node:fs"
+import { existsSync, readFileSync } from "node:fs"
 import test from "node:test"
 
 import { arcaAutoInvoicingView, isOrderInAutoInvoicingQueue } from "./auto-invoicing-control.ts"
@@ -63,10 +63,14 @@ test("systemd ARCA usa loopback, secreto privado, flock y timeout; Vercel no lo 
   assert.match(timer, /OnCalendar=\*-\*-\* \*:\*:00/)
   assert.match(timer, /Persistent=true/)
   assert.ok(vercel.crons.every((cron) => cron.path !== "/api/cron/arca-invoices"))
-  const cancellationService = read("deploy/systemd/beyonix-automatic-cancellations.service")
-  const cancellationTimer = read("deploy/systemd/beyonix-automatic-cancellations.timer")
-  assert.match(cancellationService, /\/api\/cron\/automatic-cancellations/)
-  assert.match(cancellationTimer, /OnCalendar=\*-\*-\* \*:\*:00/)
+  // Un solo runner del worker de cancelaciones: el timer de ARCA. Sin unidad
+  // propia ni instrucción de instalarla (evita ejecuciones duplicadas).
+  assert.equal(existsSync("deploy/systemd/beyonix-automatic-cancellations.service"), false)
+  assert.equal(existsSync("deploy/systemd/beyonix-automatic-cancellations.timer"), false)
+  const readme = read("deploy/systemd/README.md")
+  assert.doesNotMatch(readme, /enable --now beyonix-automatic-cancellations/)
+  assert.doesNotMatch(readme, /cp deploy\/systemd\/beyonix-automatic-cancellations/)
+  assert.match(readme, /disable --now beyonix-automatic-cancellations\.timer/)
   assert.ok(vercel.crons.every((cron) => cron.path !== "/api/cron/automatic-cancellations"))
 })
 
@@ -122,11 +126,22 @@ test("BX-1005: el timer que SÍ corre (arca-invoices, cada minuto) ejecuta el wo
   // depende de ella.
   const route = read("app/api/cron/arca-invoices/route.ts")
   const queue = route.indexOf("processArcaInvoiceQueue(admin")
-  const cancellations = route.indexOf("runAutomaticCancellationBatch(admin, gateway, configuration.pointOfSale)")
+  const cancellations = route.indexOf("runAutomaticCancellationBatch(admin, cancellationArca)")
   assert.ok(queue > 0 && cancellations > queue, "después de facturar: una cancelación previa a la factura sigue en la misma corrida")
-  for (const gate of ["isCronRequestAuthorized", "ARCA_AUTO_INVOICING_ENABLED", "requireArcaConfiguration()", "arcaAutoInvoicingView"]) {
-    assert.ok(route.indexOf(gate) > 0 && route.indexOf(gate) < cancellations, `${gate} antes del worker`)
+  assert.ok(route.indexOf("isCronRequestAuthorized") < cancellations, "secreto antes del worker")
+  // Hallazgo P2: sin ARCA el worker corre igual, pero SIN gateway (nunca emite NC).
+  const available = route.indexOf("return { available: true, configuration }")
+  for (const gate of ["ARCA_AUTO_INVOICING_ENABLED", "requireArcaConfiguration()", "arcaAutoInvoicingView"]) {
+    assert.ok(route.indexOf(gate) > 0 && route.indexOf(gate) < available, `${gate} antes de habilitar ARCA`)
   }
+  assert.match(route, /let cancellationArca: AutomaticCancellationArca = null\s+if \(arca\.available\) \{[\s\S]*cancellationArca = \{ gateway,/)
+  const worker = read("lib/orders/automatic-cancellation.ts")
+  assert.match(worker, /p_arca_available: false/)
+  assert.ok(worker.includes(`if (!arca && note?.status !== "authorized") return { status: "pending", reason: "ARCA_UNAVAILABLE" }`))
+  const withoutArca = read("supabase/migrations/20261205125000_auto_cancellation_without_arca.sql")
+  assert.match(withoutArca, /coalesce\(p_arca_available, false\) and exists \(select 1 from public\.arca_auto_invoicing_control c\s+where c\.id = true and c\.enabled = true/)
+  assert.ok(withoutArca.includes("n.status = 'authorized' and n.created_by is null"))
+  assert.match(withoutArca, /for update of o skip locked/i)
   // Un error de la cola de cancelaciones no queda silencioso: el timer falla (503).
   assert.match(route.slice(cancellations), /AUTO_CANCELLATION_BATCH_ERROR[\s\S]*status: 503/)
   const service = read("deploy/systemd/beyonix-arca-invoices.service")

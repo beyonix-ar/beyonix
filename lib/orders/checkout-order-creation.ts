@@ -49,6 +49,11 @@ import type {
 } from "../products/installments.ts"
 import type { MercadoPagoPaymentModality } from "../pricing/checkout-pricing.ts"
 import { getPaymentComposition } from "../customer-credit.ts"
+import {
+  normalizeCheckoutBilling,
+  type CheckoutBillingColumns,
+  type CheckoutBillingInput,
+} from "../arca/fiscal-receiver.ts"
 import type { ShippingBonusSettings } from "../store-config.ts"
 import {
   CheckoutReservationExpiredError,
@@ -120,6 +125,11 @@ export interface CheckoutOrderCustomerInput {
   cpDestino?: string
   localidad?: string
   provincia?: string
+  /**
+   * Datos de facturación (Factura C). Sin la sección (clientes anteriores):
+   * consumidor final con el nombre y DNI de arriba.
+   */
+  billing?: CheckoutBillingInput | null
 }
 
 export interface CheckoutOrderShippingInput {
@@ -198,7 +208,23 @@ export interface NormalizedCheckoutOrderCustomer {
   cp_destino: string | null
   localidad: string | null
   provincia: string | null
+  billing_kind: CheckoutBillingColumns["billing_kind"] | null
+  billing_doc_type: number | null
+  billing_doc_number: number | null
+  billing_name: string | null
+  billing_vat_condition: number | null
 }
+
+const NO_BILLING = {
+  billing_kind: null,
+  billing_doc_type: null,
+  billing_doc_number: null,
+  billing_name: null,
+  billing_vat_condition: null,
+} as const
+
+/** Error de los datos de facturación, fuera del objeto que se inserta en ordenes. */
+const billingErrors = new WeakMap<NormalizedCheckoutOrderCustomer, string>()
 
 export interface CheckoutOrderProductRow {
   id: number
@@ -377,7 +403,7 @@ export function normalizeCheckoutOrderItems(
 export function normalizeCheckoutOrderCustomer(
   customer: CheckoutOrderCustomerInput | null | undefined,
 ): NormalizedCheckoutOrderCustomer {
-  return {
+  const normalized = {
     cliente_nombre: customer?.nombre?.trim() || null,
     cliente_email: customer?.email?.trim() || null,
     cliente_telefono: customer?.telefono?.trim() || null,
@@ -387,6 +413,18 @@ export function normalizeCheckoutOrderCustomer(
     localidad: customer?.localidad?.trim() || null,
     provincia: customer?.provincia?.trim() || null,
   }
+  // Intención fiscal capturada con el pedido, antes de cualquier pago: el
+  // cron factura con esto y nunca lo sustituye (lib/arca/fiscal-receiver.ts).
+  const billing = normalizeCheckoutBilling(customer?.billing, {
+    name: normalized.cliente_nombre,
+    dni: normalized.cliente_dni,
+  })
+  const result: NormalizedCheckoutOrderCustomer = {
+    ...normalized,
+    ...(billing.ok ? billing.columns : NO_BILLING),
+  }
+  if (!billing.ok) billingErrors.set(result, billing.message)
+  return result
 }
 
 /**
@@ -454,6 +492,11 @@ export function getCheckoutOrderCustomerValidationError(
     address.numero.length > ANDREANI_STREET_MAX_LENGTH
   ) {
     return "Ingresá una dirección con calle y altura reconocibles (ej. \"Av. Siempre Viva 742\")."
+  }
+
+  const billingError = billingErrors.get(customer)
+  if (billingError || !customer.billing_kind) {
+    return billingError || "Revisá los datos de facturación."
   }
 
   return ""

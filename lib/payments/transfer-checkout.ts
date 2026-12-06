@@ -172,7 +172,7 @@ export function buildTransferEconomicState({
     costCharged: number
     freeShippingApplied: boolean
   }
-  customer: Record<string, string | null>
+  customer: Record<string, string | number | null>
   storeBenefit: { id: string; percent: number } | null
   requestedCustomerCredit: number
   pricing: TransferCheckoutPricing

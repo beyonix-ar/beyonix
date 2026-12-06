@@ -15,6 +15,8 @@
  *      misma fecha pedida -> se ADOPTA; otros datos o faltantes -> revisión
  *      manual (fail-closed); ARCA no lo tiene -> se libera.
  *   4. complete_credit_note_authorization es idempotente.
+ *   5. El receptor de la NC es el de su Factura C original: lo copia la base
+ *      en record_credit_note_request (20261205121000) y se envía tal cual.
  *
  * La relación Factura -> NC viaja en CbtesAsoc y queda en
  * invoice_point/invoice_number de la NC.
@@ -25,6 +27,12 @@ import { safeErrorMetadata } from "../security/safe-error.ts"
 import type { ArcaInvoiceGateway } from "./invoice-automation.ts"
 import { FACTURA_C_VOUCHER_TYPE, argentinaDate } from "./invoice-automation.ts"
 import type { AuthorizedVoucher } from "./wsfe.ts"
+import {
+  CONSUMIDOR_FINAL_VAT_CONDITION,
+  creditNoteReceiverFromRow,
+  sameReceiver,
+  type AuthorizedReceiver,
+} from "./fiscal-receiver.ts"
 
 export const NOTA_CREDITO_C_VOUCHER_TYPE = 13
 const LEASE = "10 minutes"
@@ -52,6 +60,18 @@ export interface ClaimedCreditNote {
   invoice_number: number | string | null
   arca_environment: string | null
   finalized_at: string | null
+  receiver_doc_type?: number | string | null
+  receiver_doc_number?: number | string | null
+  receiver_name?: string | null
+  receiver_vat_condition?: number | string | null
+}
+
+/** NC pedida antes de 20261205121000: viajó como 99/0/Consumidor Final. */
+const LEGACY_CREDIT_NOTE_RECEIVER: AuthorizedReceiver = {
+  docType: 99,
+  docNumber: 0,
+  name: null,
+  vatCondition: CONSUMIDOR_FINAL_VAT_CONDITION,
 }
 
 export interface CreditNoteAuthorization {
@@ -170,8 +190,15 @@ function matchesRequestedNote(
   note: ClaimedCreditNote,
 ): voucher is AuthorizedVoucher & { cae: string; caeDueDate: string } {
   if (!voucher?.cae || !voucher.caeDueDate) return false
+  if (voucher.result && voucher.result !== "A") return false
   if (cents(voucher.total) !== cents(note.requested_total ?? note.total_amount)) return false
   if (note.requested_date && voucher.voucherDate !== note.requested_date) return false
+  if (voucher.currency !== "PES") return false
+  if (voucher.currencyRate != null && Number(voucher.currencyRate) !== 1) return false
+  const receiver = creditNoteReceiverFromRow(note) ?? LEGACY_CREDIT_NOTE_RECEIVER
+  if (voucher.docType == null || voucher.docNumber == null) return false
+  if (!sameReceiver({ docType: voucher.docType, docNumber: voucher.docNumber }, receiver)) return false
+  if (voucher.receiverVatCondition != null && Number(voucher.receiverVatCondition) !== receiver.vatCondition) return false
   const associated = voucher.associatedVouchers ?? []
   return (
     associated.length === 1 &&
@@ -286,7 +313,7 @@ export async function emitCreditNote(
     }
 
     const voucherNumber = last + 1
-    await rpc(admin, "record_credit_note_request", {
+    const recorded = await rpc<ClaimedCreditNote>(admin, "record_credit_note_request", {
       p_note_id: noteId,
       p_point: pointOfSale,
       p_number: voucherNumber,
@@ -295,6 +322,11 @@ export async function emitCreditNote(
       p_environment: gateway.environment,
     })
     requested = true
+    // Receptor copiado por la base desde la factura original.
+    const receiver = creditNoteReceiverFromRow(recorded)
+    if (!receiver) {
+      return fail(admin, noteId, "La base no informó el receptor fiscal de la nota de crédito.", "unknown")
+    }
 
     let result
     try {
@@ -304,6 +336,11 @@ export async function emitCreditNote(
         voucherNumber,
         voucherDate: issueDate.arca,
         total,
+        receiver: {
+          docType: receiver.docType,
+          docNumber: receiver.docNumber,
+          vatCondition: receiver.vatCondition,
+        },
         associatedVoucher: {
           voucherType: FACTURA_C_VOUCHER_TYPE,
           pointOfSale: associatedInvoice.pointOfSale,

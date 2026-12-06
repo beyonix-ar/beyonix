@@ -21,6 +21,7 @@ async function notificationsFor(role: string, incidents: IncidentsResponse) {
       const raw = String(input instanceof Request ? input.url : input)
       if (raw.startsWith("/api/admin/pedidos?")) return Response.json({ pedidos: [], total: 0, paymentIncidentsStatus: "ok" })
       if (raw === "/api/admin/inventory/notification-diagnostics") return Response.json({ integrity: [], diagnostics: [] })
+      if (raw === "/api/admin/arca/alerts") return Response.json({ alerts: { certificate: { state: "valid", threshold: null, expiresAt: null, label: "Vigente", message: "" }, configuration: { expected: false, valid: false }, failedEmails: 0, pendingObligationOrderIds: [] } })
       const url = new URL(raw)
       assert.equal(url.host, "topup-bell.invalid", `petición inesperada: ${raw}`)
       assert.ok(!init?.method || init.method === "GET" || init.method === "HEAD", "la campana sólo lee")

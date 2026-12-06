@@ -4,6 +4,13 @@ import { PDFDocument, StandardFonts, degrees, rgb } from "pdf-lib"
 import QRCode from "qrcode"
 
 import { isFiscalArcaVoucher } from "@/lib/arca/environment"
+import {
+  formatReceiverDocument,
+  receiverDisplayName,
+  receiverDocTypeLabel,
+  receiverVatConditionLabel,
+  type AuthorizedReceiver,
+} from "@/lib/arca/fiscal-receiver"
 import { buildFiscalArcaQrUrl } from "@/lib/arca/qr"
 
 interface InvoicePdfItem {
@@ -24,6 +31,13 @@ export interface InvoicePdfOrder {
   free_shipping_applied?: boolean | null
   payment_method_id?: string | null
   transfer_discount_amount?: number | null
+  /**
+   * Receptor fiscal con el que ARCA autorizó el comprobante (captura
+   * inmutable de la factura; la NC usa el de su factura). Es lo único que se
+   * imprime como receptor: los datos del destinatario del envío
+   * (cliente_nombre / cliente_dni) nunca se presentan como receptor fiscal.
+   */
+  receiver: AuthorizedReceiver
   cliente_nombre?: string | null
   cliente_dni?: string | null
   cliente_email?: string | null
@@ -363,7 +377,17 @@ export async function generateInvoicePdf(order: InvoicePdfOrder) {
   const detailTitle = order.detail_title ?? "DETALLE DE FACTURA"
   const totalLabel = voucherType === 13 ? "TOTAL ACREDITADO" : "TOTAL"
   const isTestVoucher = !isFiscalArcaVoucher(order.arca_environment)
-  const pdf = await PDFDocument.create()
+  // Determinista: los metadatos no llevan la hora de generación (pdf-lib usa
+  // "ahora" por defecto). El mismo comprobante produce siempre los mismos
+  // bytes, así un reintento de correo viaja con el contenido idéntico.
+  const pdf = await PDFDocument.create({ updateMetadata: false })
+  const authorizedAt = new Date(order.invoice_created_at)
+  if (!Number.isNaN(authorizedAt.getTime())) {
+    pdf.setCreationDate(authorizedAt)
+    pdf.setModificationDate(authorizedAt)
+  }
+  pdf.setProducer("BEYONIX")
+  pdf.setCreator("BEYONIX")
   const regular = await pdf.embedFont(StandardFonts.Helvetica)
   const bold = await pdf.embedFont(StandardFonts.HelveticaBold)
   // Homologación: sin QR fiscal (no constata nada en ARCA). Producción: QR
@@ -379,6 +403,8 @@ export async function generateInvoicePdf(order: InvoicePdfOrder) {
         voucherType,
         voucherNumber: order.invoice_number,
         total: Number(order.total),
+        documentType: order.receiver.docType,
+        documentNumber: order.receiver.docNumber,
         cae: order.invoice_cae,
       })
   if (!isTestVoucher && !qrUrl) {
@@ -608,6 +634,7 @@ export async function generateInvoicePdf(order: InvoicePdfOrder) {
   y -= 126
   const addressParts = getInvoiceAddressParts(order)
   const addressLines = [
+    "Entrega:",
     `Dirección: ${addressParts.street}`,
     `Piso: ${addressParts.floor || "-"}    Dpto: ${addressParts.apartment || "-"}`,
     addressParts.place,
@@ -616,18 +643,16 @@ export async function generateInvoicePdf(order: InvoicePdfOrder) {
   const clientLeftWidth = 238
   const clientRightX = MARGIN + 272
   const clientRightWidth = contentWidth - 286
-  const nameLines = wrapText(
-    `Nombre: ${order.cliente_nombre || "Consumidor final"}`,
-    clientLeftWidth,
-    9.5,
-    regular,
-  )
-  const dniLines = wrapText(
-    `DNI: ${order.cliente_dni || "No informado"}`,
-    clientLeftWidth,
-    9.5,
-    regular,
-  )
+  const receiverNameText = `Nombre / Razón social: ${receiverDisplayName(order.receiver)}`
+  const receiverDocumentText = order.receiver.docType === 99
+    ? "Documento: Sin identificar"
+    : `${receiverDocTypeLabel(order.receiver.docType)}: ${formatReceiverDocument(order.receiver)}`
+  const receiverConditionText = `Condición frente al IVA: ${receiverVatConditionLabel(order.receiver.vatCondition)}`
+  const nameLines = wrapText(receiverNameText, clientLeftWidth, 9.5, regular)
+  const dniLines = [
+    ...wrapText(receiverDocumentText, clientLeftWidth, 9.5, regular),
+    ...wrapText(receiverConditionText, clientLeftWidth, 9.5, regular),
+  ]
   const emailLines = wrapText(
     `Email: ${order.cliente_email || "No informado"}`,
     clientLeftWidth,
@@ -658,18 +683,25 @@ export async function generateInvoicePdf(order: InvoicePdfOrder) {
     borderColor: BORDER,
     borderWidth: 0.7,
   })
-  drawText("DATOS DEL CLIENTE", MARGIN + 14, y - 19, 9.5, true, BLUE)
+  drawText("DATOS DEL RECEPTOR", MARGIN + 14, y - 19, 9.5, true, BLUE)
   const nameHeight = drawWrappedText(
-    `Nombre: ${order.cliente_nombre || "Consumidor final"}`,
+    receiverNameText,
     MARGIN + 14,
     y - 39,
     clientLeftWidth,
     9.5,
   )
-  const dniHeight = drawWrappedText(
-    `DNI: ${order.cliente_dni || "No informado"}`,
+  const documentHeight = drawWrappedText(
+    receiverDocumentText,
     MARGIN + 14,
     y - 39 - nameHeight,
+    clientLeftWidth,
+    9.5,
+  )
+  const dniHeight = documentHeight + drawWrappedText(
+    receiverConditionText,
+    MARGIN + 14,
+    y - 39 - nameHeight - documentHeight,
     clientLeftWidth,
     9.5,
   )

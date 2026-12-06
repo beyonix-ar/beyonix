@@ -6,6 +6,7 @@ import {
   type InvoicePdfOrder,
 } from "@/lib/arca/invoice-pdf"
 import { loadFiscalInvoiceTotal, loadFiscalPdfItems } from "@/lib/arca/invoice-pdf-data"
+import { creditNoteReceiverFromRow, invoiceReceiverFromSnapshot } from "@/lib/arca/fiscal-receiver"
 import { isCustomerTestOrder } from "@/lib/orders/order-visibility"
 import { createAdminClient } from "@/lib/supabase/admin"
 import { createClient } from "@/lib/supabase/server"
@@ -22,6 +23,10 @@ type CreditNotePdfRecord = {
   cae_due: string
   authorized_at: string
   reason: string
+  receiver_doc_type?: number | null
+  receiver_doc_number?: number | string | null
+  receiver_name?: string | null
+  receiver_vat_condition?: number | null
   order_credit_note_items?: Array<{
     quantity: number
     total_amount: number | string
@@ -209,6 +214,10 @@ export async function GET(
     total: isCreditNote
       ? Number(creditNoteRecord?.total_amount ?? 0)
       : originalFiscalTotal,
+    // Receptor con el que ARCA autorizó el comprobante (nunca el destinatario del envío).
+    receiver: isCreditNote
+      ? creditNoteReceiverFromRow(creditNoteRecord) ?? invoiceReceiverFromSnapshot(order)
+      : invoiceReceiverFromSnapshot(order),
     cliente_dni:
       typeof order.cliente_dni === "string" && order.cliente_dni.trim()
         ? order.cliente_dni.trim()

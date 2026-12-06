@@ -10,6 +10,7 @@ import {
   arcaCertificateLabel,
   arcaEnvironmentLabel,
 } from "@/lib/arca/configuration-view"
+import { arcaCertificateStatus, type ArcaCertificateState } from "@/lib/arca/certificate-status"
 import { ARCA_HOMOLOGATION_ENVIRONMENT_WARNING } from "@/lib/arca/environment"
 import type { ArcaDiagnosticsReport } from "@/lib/arca/production-diagnostics"
 import { AdminBadge, AdminInfoBlock, AdminModal, AdminSecondaryButton, adminSurfaceLevel } from "../../components/admin-controls"
@@ -59,6 +60,13 @@ function environmentTone(status: ArcaConfigurationStatus) {
   return status.environment === "production" ? ("success" as const) : ("warning" as const)
 }
 
+const CERTIFICATE_TONE: Readonly<Record<ArcaCertificateState, "success" | "warning" | "danger">> = {
+  valid: "success",
+  expiring: "warning",
+  expired: "danger",
+  config_error: "danger",
+}
+
 function ConfigurationValue({ label, children }: { label: string; children: React.ReactNode }) {
   return (
     <div className="min-w-0">
@@ -92,6 +100,7 @@ export function ArcaConfigurationPanel({
   const [autoError, setAutoError] = useState("")
   const [savingAuto, setSavingAuto] = useState(false)
   const [confirmActivation, setConfirmActivation] = useState(false)
+  const certificate = status ? arcaCertificateStatus(status) : null
 
   const loadAuto = useCallback(async () => {
     try {
@@ -164,7 +173,14 @@ export function ArcaConfigurationPanel({
             <ConfigurationValue label="Punto de venta">
               {status.pointOfSaleConfigured ? status.pointOfSale : "Sin configurar"}
             </ConfigurationValue>
-            <ConfigurationValue label="Certificado">{arcaCertificateLabel(status)}</ConfigurationValue>
+            <ConfigurationValue label="Certificado">
+              {arcaCertificateLabel(status)}
+              <div className="mt-1">
+                <AdminBadge tone={CERTIFICATE_TONE[certificate?.state ?? "config_error"]} data-arca-certificate-state={certificate?.state}>
+                  {certificate?.label}
+                </AdminBadge>
+              </div>
+            </ConfigurationValue>
             <ConfigurationValue label="Facturación automática">
               {auto ? (auto.enabled ? "Activa" : "Inactiva") : autoError ? "No disponible" : "Verificando..."}
               {auto?.controlEnabled && auto.cutoffAt && (
@@ -181,6 +197,17 @@ export function ArcaConfigurationPanel({
           </p>
         )}
 
+        {certificate && (certificate.state === "expiring" || certificate.state === "expired") && (
+          <AdminInfoBlock
+            role="alert"
+            tone={certificate.state === "expired" ? "danger" : "warning"}
+            className="mt-4"
+            icon={<AlertTriangle className="size-4" />}
+            data-arca-certificate-alert={certificate.state}
+          >
+            {certificate.message}
+          </AdminInfoBlock>
+        )}
         {status?.configured && status.environment === "homologation" && (
           <AdminInfoBlock tone="warning" className="mt-4" icon={<AlertTriangle className="size-4" />} data-arca-homologation-warning>
             {ARCA_HOMOLOGATION_ENVIRONMENT_WARNING}

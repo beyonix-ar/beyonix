@@ -26,7 +26,7 @@ export const MERCADOPAGO_MAX_GLOBAL_ATTEMPTS_PER_HOUR = 150
 export interface MercadoPagoCheckoutFingerprintInput {
   sessionId: string
   userId: string | null
-  customer: Record<string, string | null>
+  customer: Record<string, string | number | null>
   economicFingerprint: string
 }
 

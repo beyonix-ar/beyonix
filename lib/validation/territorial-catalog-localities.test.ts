@@ -123,6 +123,11 @@ test("Andreani: el límite de 40 se conserva en la creación del pedido, con un 
     cp_destino: "4000",
     localidad: name,
     provincia: "TUCUMÁN",
+    billing_kind: "consumer_final" as const,
+    billing_doc_type: 96,
+    billing_doc_number: 30123456,
+    billing_name: "Ana Pérez",
+    billing_vat_condition: 5,
   }
   assert.equal(getCheckoutOrderCustomerValidationError(customer), message, "se frena ANTES de crear el pedido y cobrar")
   assert.equal(getCheckoutOrderCustomerValidationError({ ...customer, localidad: "SAN MIGUEL DE TUCUMÁN" }), "")

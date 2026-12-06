@@ -4,20 +4,22 @@ interface SendOrderStatusEmailPayload {
   html: string
 }
 
+/** Remitente y clave de Resend (una sola resolución para todos los correos). */
+export function resolveResendSender(env: { readonly [key: string]: string | undefined } = process.env) {
+  const apiKey = env.RESEND_API_KEY
+  const from = env.STORE_EMAIL_FROM || env.RESEND_FROM_EMAIL || env.RESEND_EMAIL_FROM || env.EMAIL_FROM
+  return apiKey && from ? { apiKey, from } : null
+}
+
 /** `true` sólo si Resend confirmó el envío (nunca lanza). */
 export async function sendOrderStatusEmail({
   to,
   subject,
   html,
 }: SendOrderStatusEmailPayload): Promise<boolean> {
-  const apiKey = process.env.RESEND_API_KEY
-  const from =
-    process.env.STORE_EMAIL_FROM ||
-    process.env.RESEND_FROM_EMAIL ||
-    process.env.RESEND_EMAIL_FROM ||
-    process.env.EMAIL_FROM
+  const sender = resolveResendSender()
 
-  if (!apiKey || !from || !to) {
+  if (!sender || !to) {
     console.log("Email omitido: Resend no configurado o destinatario faltante")
     return false
   }
@@ -27,11 +29,11 @@ export async function sendOrderStatusEmail({
       method: "POST",
       signal: AbortSignal.timeout(10_000),
       headers: {
-        Authorization: `Bearer ${apiKey}`,
+        Authorization: `Bearer ${sender.apiKey}`,
         "Content-Type": "application/json",
       },
       body: JSON.stringify({
-        from,
+        from: sender.from,
         to,
         subject,
         html,

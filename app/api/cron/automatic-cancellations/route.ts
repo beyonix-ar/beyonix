@@ -24,7 +24,9 @@ export async function GET(request: Request) {
   }
   try {
     const configuration = requireArcaConfiguration()
-    const summary = await runAutomaticCancellationBatch(admin, createWsfeInvoiceGateway(configuration), configuration.pointOfSale)
+    const summary = await runAutomaticCancellationBatch(admin, {
+      gateway: createWsfeInvoiceGateway(configuration), pointOfSale: configuration.pointOfSale,
+    })
     return Response.json({ ok: true, ...summary })
   } catch (cause) {
     console.error("AUTO_CANCELLATION_BATCH_ERROR", { message: cause instanceof Error ? cause.message : "UNEXPECTED_ERROR" })

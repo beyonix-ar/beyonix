@@ -11,6 +11,11 @@ import {
   isAdminSensitiveNotification,
 } from "@/lib/admin/admin-sensitive-visuals"
 import { ADMIN_ROUTES } from "@/lib/admin/admin-routes"
+import {
+  ARCA_FISCAL_ALERTS_UNAVAILABLE,
+  buildArcaFiscalNotifications,
+  type ArcaFiscalAlertSummary,
+} from "@/lib/arca/fiscal-alerts"
 import { getPedidos } from "@/lib/supabase/queries/pedidos"
 import type { SupabasePedido } from "@/lib/supabase/types"
 import {
@@ -623,6 +628,29 @@ type InventoryVariantDiagnosticNotificationRow = {
   possible_cause_movement_id?: string | null
 }
 
+/**
+ * Configuración y certificado ARCA, correos de comprobantes fallidos y
+ * obligaciones fiscales pendientes (misma fuente que Facturación). null si no
+ * se pudo consultar: se avisa en lugar de mostrar un cero que parezca verificado.
+ */
+async function getArcaFiscalAlerts(): Promise<ArcaFiscalAlertSummary | null> {
+  try {
+    const session = await getSafeSupabaseSession()
+    if (!session?.access_token) throw new Error("La sesión administrativa venció.")
+    const response = await fetch("/api/admin/arca/alerts", {
+      signal: AbortSignal.timeout(20_000),
+      headers: { Authorization: `Bearer ${session.access_token}` },
+      cache: "no-store",
+    })
+    const result = (await response.json().catch(() => null)) as { alerts?: ArcaFiscalAlertSummary } | null
+    if (!response.ok || !result?.alerts) throw new Error(`HTTP ${response.status}`)
+    return result.alerts
+  } catch (error) {
+    console.warn("ADMIN_ARCA_ALERTS_LOAD_ERROR", { message: error instanceof Error ? error.message : "unknown" })
+    return null
+  }
+}
+
 async function getInventoryIntegrityNotifications() {
   const session = await getSafeSupabaseSession()
   if (!session?.access_token) throw new Error("La sesión administrativa venció.")
@@ -852,12 +880,14 @@ export async function getAdminNotifications(): Promise<AdminNotificationSummary>
       creditNotifications,
       mercadoLibreReturnNotifications,
       inventoryIntegrityNotifications,
+      arcaFiscalAlerts,
     ] = await Promise.all([
       getPedidos({ notificationView: true }),
       getOrderLastSeenAt(adminId),
       financialAlerts ? getCreditAdminNotifications() : Promise.resolve([]),
       financialAlerts ? getMercadoLibreReturnNotifications() : Promise.resolve([]),
       financialAlerts ? getInventoryIntegrityNotifications() : Promise.resolve([]),
+      financialAlerts ? getArcaFiscalAlerts() : Promise.resolve(undefined),
     ])
 
     const orders = pedidos.pedidos.filter((order) => isOrderVisible(order, financialAlerts))
@@ -887,6 +917,12 @@ export async function getAdminNotifications(): Promise<AdminNotificationSummary>
     notifications.push(...creditNotifications)
     notifications.push(...mercadoLibreReturnNotifications)
     notifications.push(...inventoryIntegrityNotifications)
+    if (arcaFiscalAlerts) {
+      // Las obligaciones de pedidos cargados ya tienen su tarea por pedido: no se duplican.
+      notifications.push(...buildArcaFiscalNotifications(arcaFiscalAlerts, { coveredOrderIds: orderIds }))
+    } else if (arcaFiscalAlerts === null) {
+      notifications.push({ ...ARCA_FISCAL_ALERTS_UNAVAILABLE, eventAt: new Date().toISOString() })
+    }
     // Estado de las alertas de pago sin confirmar DESCONOCIDO: aviso visible
     // en lugar de un cero que parezca confirmado (sólo Admin/Super Admin).
     if (financialAlerts && pedidos.paymentIncidentsStatus === "unavailable") {

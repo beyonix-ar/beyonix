@@ -64,6 +64,15 @@ import { BeyonixButton } from "@/components/beyonix-ui"
 import { CheckoutHeader } from "@/components/checkout/checkout-header"
 import { checkoutSecondaryButtonClassName } from "@/components/checkout/checkout-button-styles"
 import { GeographicSelect } from "@/components/checkout/geographic-select"
+import {
+  CheckoutBillingSection,
+  getFirstInvalidBillingField,
+  initialCheckoutBilling,
+  isCheckoutBillingField,
+  toCheckoutBillingPayload,
+  type CheckoutBillingField,
+  type CheckoutBillingState,
+} from "@/components/checkout/checkout-billing-section"
 import { PublicMinimalHeader } from "@/components/public-minimal-header"
 import { ArgentinaPhoneInput } from "@/components/phone/argentina-phone-input"
 import { PaymentInfoModal } from "@/components/checkout/payment-info-modal"
@@ -469,6 +478,7 @@ type RequiredCheckoutField =
   | "cpDestino"
   | "localidad"
   | "provincia"
+  | CheckoutBillingField
 
 function getFirstInvalidCheckoutField(
   data: typeof initialCheckoutFormData
@@ -573,6 +583,8 @@ export default function CheckoutPage() {
 
   const [formData, setFormData] =
     useState(initialCheckoutFormData)
+  const [billing, setBilling] =
+    useState<CheckoutBillingState>(initialCheckoutBilling)
   const [localityOptions, setLocalityOptions] =
     useState<CheckoutLocalityOption[]>([])
   const [postalCodeOptions, setPostalCodeOptions] = useState<string[]>([])
@@ -1826,7 +1838,8 @@ export default function CheckoutPage() {
   }
 
   const isRecipientStepValid =
-    isValidCheckoutForm(formData)
+    isValidCheckoutForm(formData) &&
+    getFirstInvalidBillingField(billing) === null
   const areCriticalCheckoutStatesReady =
     !isLoading &&
     !customerCredit.loading &&
@@ -1995,7 +2008,8 @@ export default function CheckoutPage() {
       !isRecipientStepValid
     ) {
       const firstInvalidField =
-        getFirstInvalidCheckoutField(formData)
+        getFirstInvalidCheckoutField(formData) ??
+        getFirstInvalidBillingField(billing)
 
       if (firstInvalidField) {
         setInvalidField(firstInvalidField)
@@ -2108,6 +2122,7 @@ export default function CheckoutPage() {
       }
       const customerData = {
         ...formData,
+        billing: toCheckoutBillingPayload(billing),
         direccion: [
           formData.direccion,
           formData.referencias.trim()
@@ -2821,6 +2836,19 @@ export default function CheckoutPage() {
                         </div>
                       </div>
                     </div>
+
+                    <CheckoutBillingSection
+                      value={billing}
+                      onChange={(next) => {
+                        hasEditedCheckoutFormRef.current = true
+                        if (isCheckoutBillingField(invalidField)) setInvalidField(null)
+                        setBilling(next)
+                      }}
+                      invalidField={isCheckoutBillingField(invalidField) ? invalidField : null}
+                      inputClassName={checkoutInputClassName}
+                      kickerClassName={checkoutSectionKickerClassName}
+                      dividerClassName={checkoutDividerClassName}
+                    />
                   </div>
                 </div>
               )}

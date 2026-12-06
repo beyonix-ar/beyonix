@@ -37,11 +37,11 @@ test("mismo punto/tipo/número permitido una vez en cada ambiente; duplicado en 
     const production = await paidOrder(db)
     const duplicate = await paidOrder(db)
     await claimed(db, homologation)
-    await db.query("select * from record_arca_invoice_request($1, 3, 11, 73, 1000, '20260927', 'homologation')", [homologation])
+    await db.query("select * from record_arca_invoice_request($1, 3, 11, 73, 1000, '20260927', 'homologation', 99, 0, null, 5, 'anonymous')", [homologation])
     await db.query("select * from complete_arca_invoice($1, 3, 11, 73, 'CAE-H73', '2026-10-10', now(), false, 'homologation')", [homologation])
 
     await claimed(db, production)
-    await db.query("select * from record_arca_invoice_request($1, 3, 11, 73, 1000, '20260927', 'production')", [production])
+    await db.query("select * from record_arca_invoice_request($1, 3, 11, 73, 1000, '20260927', 'production', 99, 0, null, 5, 'anonymous')", [production])
     const prod = (await db.query<Record<string, unknown>>(
       "select * from complete_arca_invoice($1, 3, 11, 73, 'CAE-P73', '2026-10-10', now(), false, 'production')", [production])).rows[0]
     assert.equal(prod.invoice_status, "authorized")
@@ -51,7 +51,7 @@ test("mismo punto/tipo/número permitido una vez en cada ambiente; duplicado en 
     // Tercer pedido con el mismo número en homologación: rechazado.
     await claimed(db, duplicate)
     await assert.rejects(
-      db.query("select * from record_arca_invoice_request($1, 3, 11, 73, 1000, '20260927', 'homologation')", [duplicate]),
+      db.query("select * from record_arca_invoice_request($1, 3, 11, 73, 1000, '20260927', 'homologation', 99, 0, null, 5, 'anonymous')", [duplicate]),
       /INVOICE_NUMBER_ALREADY_REQUESTED/,
     )
     // Y el índice de comprobantes autorizados también distingue ambiente.
@@ -74,15 +74,15 @@ test("ambiente obligatorio: sin ambiente o con otro ambiente no se registra ni s
     await claimed(db, id)
     for (const environment of [null, "", "PROD", "qa"]) {
       await assert.rejects(
-        db.query("select * from record_arca_invoice_request($1, 3, 11, 5, 1000, '20260927', $2)", [id, environment]),
+        db.query("select * from record_arca_invoice_request($1, 3, 11, 5, 1000, '20260927', $2, 99, 0, null, 5, 'anonymous')", [id, environment]),
         /INVALID_INVOICE_REQUEST/,
         String(environment),
       )
     }
-    await db.query("select * from record_arca_invoice_request($1, 3, 11, 5, 1000, '20260927', 'homologation')", [id])
+    await db.query("select * from record_arca_invoice_request($1, 3, 11, 5, 1000, '20260927', 'homologation', 99, 0, null, 5, 'anonymous')", [id])
     // El mismo número en otro ambiente para el MISMO pedido: pendiente de conciliar.
     await assert.rejects(
-      db.query("select * from record_arca_invoice_request($1, 3, 11, 5, 1000, '20260927', 'production')", [id]),
+      db.query("select * from record_arca_invoice_request($1, 3, 11, 5, 1000, '20260927', 'production', 99, 0, null, 5, 'anonymous')", [id]),
       /INVOICE_REQUEST_PENDING_RECONCILIATION/,
     )
     await assert.rejects(
@@ -173,7 +173,7 @@ test("liberar un número (rechazo definitivo) limpia su ambiente", async () => {
   try {
     const id = await paidOrder(db)
     await claimed(db, id)
-    await db.query("select * from record_arca_invoice_request($1, 3, 11, 8, 1000, '20260927', 'production')", [id])
+    await db.query("select * from record_arca_invoice_request($1, 3, 11, 8, 1000, '20260927', 'production', 99, 0, null, 5, 'anonymous')", [id])
     const released = (await db.query<Record<string, unknown>>(
       "select * from fail_arca_invoice_attempt($1, 'rechazo 10016', interval '2 minutes', true)", [id])).rows[0]
     assert.equal(released.invoice_requested_number, null)
@@ -226,11 +226,11 @@ test("permisos: firmas nuevas sólo service_role; las firmas sin ambiente ya no 
       select
         to_regprocedure('public.record_arca_invoice_request(bigint, integer, integer, bigint, numeric, text)') is null as old_record_gone,
         to_regprocedure('public.complete_arca_invoice(bigint, integer, integer, bigint, text, date, timestamptz, boolean)') is null as old_complete_gone,
-        has_function_privilege('anon', 'public.record_arca_invoice_request(bigint, integer, integer, bigint, numeric, text, text)', 'EXECUTE') as anon_record,
-        has_function_privilege('authenticated', 'public.record_arca_invoice_request(bigint, integer, integer, bigint, numeric, text, text)', 'EXECUTE') as auth_record,
+        has_function_privilege('anon', 'public.record_arca_invoice_request(bigint, integer, integer, bigint, numeric, text, text, integer, bigint, text, integer, text)', 'EXECUTE') as anon_record,
+        has_function_privilege('authenticated', 'public.record_arca_invoice_request(bigint, integer, integer, bigint, numeric, text, text, integer, bigint, text, integer, text)', 'EXECUTE') as auth_record,
         has_function_privilege('authenticated', 'public.complete_arca_invoice(bigint, integer, integer, bigint, text, date, timestamptz, boolean, text)', 'EXECUTE') as auth_complete,
         has_function_privilege('authenticated', 'public.fail_arca_invoice_attempt(bigint, text, interval, boolean)', 'EXECUTE') as auth_fail,
-        has_function_privilege('service_role', 'public.record_arca_invoice_request(bigint, integer, integer, bigint, numeric, text, text)', 'EXECUTE') as service_record
+        has_function_privilege('service_role', 'public.record_arca_invoice_request(bigint, integer, integer, bigint, numeric, text, text, integer, bigint, text, integer, text)', 'EXECUTE') as service_record
     `)
     assert.deepEqual(rows[0], {
       old_record_gone: true, old_complete_gone: true, anon_record: false, auth_record: false,
@@ -239,7 +239,7 @@ test("permisos: firmas nuevas sólo service_role; las firmas sin ambiente ya no 
     const id = await paidOrder(db)
     await db.query("select set_config('request.jwt.claim.role','authenticated',false)")
     await assert.rejects(
-      db.query("select * from record_arca_invoice_request($1, 3, 11, 1, 1000, '20260927', 'production')", [id]),
+      db.query("select * from record_arca_invoice_request($1, 3, 11, 1, 1000, '20260927', 'production', 99, 0, null, 5, 'anonymous')", [id]),
       /FORBIDDEN/,
     )
     await assert.rejects(

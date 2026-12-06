@@ -97,6 +97,14 @@ export async function POST(
         { status: 409 },
       )
     case "failed":
+      // Bloqueada (faltan datos fiscales o diferencia con ARCA): el motivo es
+      // la instrucción para Admin; no se reintenta sola.
+      if (result.blockReason) {
+        return NextResponse.json(
+          { error: result.error, code: "INVOICE_BLOCKED", blockReason: result.blockReason, willRetry: false },
+          { status: 409 },
+        )
+      }
       // El pago, el stock y el pedido NO se tocan: queda "Facturación
       // pendiente" con el motivo visible y reintento automático.
       return NextResponse.json(

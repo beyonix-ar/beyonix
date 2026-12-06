@@ -385,23 +385,25 @@ arriba. El secreto no va en argumentos ni en estos archivos del repositorio.
    existentes ni emite comprobantes.
 2. Con `ARCA_AUTO_INVOICING_ENABLED=false`, emitir **una** Factura C real desde Admin
    → Facturación. Comprobar CAE y PDF, y verificarla en ARCA.
-3. Instalar los archivos `beyonix-arca-invoices.service` y `.timer`, y
-   `beyonix-automatic-cancellations.service` y `.timer` en
+3. Instalar **solamente** `beyonix-arca-invoices.service` y `.timer` en
    `/etc/systemd/system/`, ejecutar `sudo systemctl daemon-reload` y
    `sudo systemctl enable --now beyonix-arca-invoices.timer`. El servicio corre
    como root para leer el archivo curl privado (600, root:root), con directorio `/`.
    El flag del servidor sigue apagado, por lo que el timer no toma pedidos.
+   Ese único timer ejecuta, en este orden: el envío por correo de comprobantes ya
+   autorizados (sólo con `ARCA_VOUCHER_EMAIL_ENABLED=true`), la cola de Facturas C
+   y el worker de cancelaciones (NC C y reintegro). **No existe un timer de
+   cancelaciones aparte** (ver más abajo).
 
    ```bash
    sudo test -r /etc/beyonix/curl-verify-transfer-orders.conf
    sudo cp deploy/systemd/beyonix-arca-invoices.service /etc/systemd/system/
    sudo cp deploy/systemd/beyonix-arca-invoices.timer /etc/systemd/system/
-   sudo cp deploy/systemd/beyonix-automatic-cancellations.service /etc/systemd/system/
-   sudo cp deploy/systemd/beyonix-automatic-cancellations.timer /etc/systemd/system/
    sudo systemctl daemon-reload
    sudo systemctl enable --now beyonix-arca-invoices.timer
-   sudo systemctl enable --now beyonix-automatic-cancellations.timer
-   systemctl list-timers | grep -E 'beyonix-(arca-invoices|automatic-cancellations)'
+   systemctl list-timers | grep beyonix-arca-invoices
+   # Debe responder "not-found" o "inactive": no puede haber un segundo runner.
+   systemctl is-active beyonix-automatic-cancellations.timer || true
    ```
 4. Poner `ARCA_AUTO_INVOICING_ENABLED=true` en el entorno de PM2 y reiniciar la app.
    El runner todavía queda bloqueado por el control persistente apagado.
@@ -413,11 +415,23 @@ Al desactivar desde Admin, las nuevas tomas se detienen. Una reactivación crea 
 cutoff nuevo; no recupera automáticamente pedidos del período apagado. El control
 requiere una Factura C de producción emitida manualmente antes de permitir activar.
 
-**Desde 2026-10-15 el worker de cancelaciones corre dentro de
+**El worker de cancelaciones corre únicamente dentro de
 `beyonix-arca-invoices.timer`** (`/api/cron/arca-invoices`, después de la cola de
-facturas). `beyonix-automatic-cancellations.timer` nunca se instaló en producción y
-BX-1005 quedó con la NC pendiente; ya no hace falta instalarlo. Si se instala, puede
-convivir: el claim usa lease + `SKIP LOCKED`. Requiere aplicar antes
+facturas), desde 2026-10-15. Las unidades `beyonix-automatic-cancellations.service`
+y `.timer` se retiraron del repositorio (2026-12-05): nunca se instalaron en
+producción (por eso BX-1005 quedó con la NC pendiente) y tenerlas disponibles
+invitaba a instalar un segundo runner del mismo worker. Si apareciera instalado en
+algún servidor, deshabilitarlo — el lease + `SKIP LOCKED` evita la doble emisión,
+pero dos runners duplican consultas a ARCA y ruido operativo:
+
+```bash
+sudo systemctl disable --now beyonix-automatic-cancellations.timer
+sudo rm -f /etc/systemd/system/beyonix-automatic-cancellations.{service,timer}
+sudo systemctl daemon-reload
+```
+
+La ruta `/api/cron/automatic-cancellations` se conserva sólo para diagnóstico manual
+(mismo secreto y mismos controles). El worker requiere aplicar antes
 `20261015190000_automatic_cancellation_recovery.sql` (sin ella, la reserva de la NC del
 worker falla con `CREDIT_NOTE_ACTOR_FORBIDDEN` y el pedido queda en "Requiere acción").
 

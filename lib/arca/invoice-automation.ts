@@ -15,6 +15,15 @@
  *      guardar), primero se RECONCILIA contra ARCA y se adopta el comprobante
  *      existente; sólo se pide otro número si ARCA confirma que no lo autorizó.
  *   4. complete_arca_invoice es idempotente y jamás pisa otra factura.
+ *   5. El receptor fiscal (lib/arca/fiscal-receiver.ts) se resuelve antes de
+ *      pedir el número y se graba con él (captura inmutable, 20261205120000).
+ *      Sin datos fiscales obligatorios la emisión se BLOQUEA (obligación
+ *      visible y recuperable en Admin); nunca se emite con un receptor
+ *      inventado.
+ *   6. Conciliar exige que TODO lo que ARCA informa coincida (punto de venta,
+ *      tipo, número, CAE, fecha, moneda, importe y receptor). Ante cualquier
+ *      diferencia o dato faltante se bloquea para revisión: ni se adopta un
+ *      comprobante ajeno ni se pide otro CAE.
  * Un fallo de ARCA nunca revierte pago, stock ni pedido: queda en 'error' con
  * reintento y el motivo visible para Admin.
  */
@@ -22,6 +31,13 @@
 import type { ArcaEnvironment } from "./environment.ts"
 import { safeErrorMetadata } from "../security/safe-error.ts"
 import type { AuthorizedVoucher, FecaeRequest, FecaeResult } from "./wsfe.ts"
+import {
+  invoiceReceiverFromSnapshot,
+  resolveInvoiceReceiver,
+  sameReceiver,
+  type AuthorizedReceiver,
+  type ReceiverInputs,
+} from "./fiscal-receiver.ts"
 
 export const FACTURA_C_VOUCHER_TYPE = 11
 const LEASE = "10 minutes"
@@ -58,7 +74,13 @@ export interface ClaimedInvoiceOrder {
   invoice_requested_total: number | string | null
   invoice_requested_date: string | null
   invoice_arca_environment: string | null
+  invoice_receiver_doc_type?: number | string | null
+  invoice_receiver_doc_number?: number | string | null
+  invoice_receiver_name?: string | null
+  invoice_receiver_vat_condition?: number | string | null
 }
+
+export type InvoiceBlockReason = "fiscal_data_required" | "fiscal_data_invalid" | "reconciliation_conflict"
 
 export interface AuthorizedInvoice {
   orderId: number
@@ -79,7 +101,14 @@ export type ArcaInvoiceResult =
   | { status: "already_authorized" }
   | { status: "not_invoiceable" }
   | { status: "authorized"; invoice: AuthorizedInvoice }
-  | { status: "failed"; orderId: number; error: string; willRetry: boolean }
+  | {
+      status: "failed"
+      orderId: number
+      error: string
+      willRetry: boolean
+      /** Bloqueada hasta que Admin intervenga (no se reintenta sola). */
+      blockReason?: InvoiceBlockReason
+    }
 
 export interface ProcessArcaInvoiceOptions {
   gateway: ArcaInvoiceGateway
@@ -176,6 +205,64 @@ async function fail(
   return { status: "failed", orderId: order.id, error, willRetry: retry }
 }
 
+async function block(
+  admin: RpcClient,
+  order: ClaimedInvoiceOrder,
+  reason: InvoiceBlockReason,
+  error: string,
+): Promise<ArcaInvoiceResult> {
+  await rpc(admin, "block_arca_invoice_attempt", { p_order_id: order.id, p_reason: reason, p_error: error })
+  console.error("ARCA_INVOICE_BLOCKED", { orderId: order.id, reason })
+  return { status: "failed", orderId: order.id, error, willRetry: false, blockReason: reason }
+}
+
+/**
+ * Diferencias entre lo que ARCA informa del número pedido y lo que se pidió.
+ * Un dato que ARCA no informa cuenta como diferencia (evidencia insuficiente),
+ * salvo la condición frente al IVA, que versiones previas de FECompConsultar
+ * no devuelven.
+ */
+export function invoiceReconciliationMismatches(
+  voucher: AuthorizedVoucher | null,
+  expected: {
+    pointOfSale: number
+    voucherType: number
+    voucherNumber: number
+    total: unknown
+    date: string | null
+    receiver: AuthorizedReceiver
+  },
+): string[] {
+  if (!voucher) return ["ARCA no devolvió el comprobante"]
+  const mismatches: string[] = []
+  if (!voucher.cae) mismatches.push("CAE")
+  if (!voucher.caeDueDate) mismatches.push("vencimiento del CAE")
+  if (voucher.result && voucher.result !== "A") mismatches.push("resultado")
+  if (Number(voucher.pointOfSale) !== expected.pointOfSale) mismatches.push("punto de venta")
+  if (Number(voucher.voucherType) !== expected.voucherType) mismatches.push("tipo de comprobante")
+  if (Number(voucher.voucherNumber) !== expected.voucherNumber) mismatches.push("número")
+  if (!expected.date || voucher.voucherDate !== expected.date) mismatches.push("fecha")
+  if (voucher.currency !== "PES") mismatches.push("moneda")
+  if (voucher.currencyRate != null && Number(voucher.currencyRate) !== 1) mismatches.push("cotización")
+  if (!Number.isFinite(cents(voucher.total)) || cents(voucher.total) !== cents(expected.total)) mismatches.push("importe")
+  if (
+    voucher.docType == null ||
+    voucher.docNumber == null ||
+    !sameReceiver({ docType: voucher.docType, docNumber: voucher.docNumber }, expected.receiver)
+  ) {
+    mismatches.push("documento del receptor")
+  }
+  if (voucher.receiverVatCondition != null && Number(voucher.receiverVatCondition) !== expected.receiver.vatCondition) {
+    mismatches.push("condición frente al IVA del receptor")
+  }
+  return mismatches
+}
+
+async function loadReceiverInputs(admin: RpcClient, orderId: number) {
+  const data = await rpc<unknown>(admin, "arca_invoice_receiver_inputs", { p_order_id: orderId })
+  return firstRow<ReceiverInputs>(data)
+}
+
 async function complete(
   admin: RpcClient,
   order: ClaimedInvoiceOrder,
@@ -210,23 +297,26 @@ async function reconcile(
   // Un número pedido en otro ambiente no existe en éste: consultarlo acá
   // podría adoptar un comprobante ajeno o liberar uno autorizado.
   if (order.invoice_arca_environment !== gateway.environment) {
-    return fail(
+    return block(
       admin,
       order,
+      "reconciliation_conflict",
       `El comprobante ${point}-${number} se pidió en ARCA ${order.invoice_arca_environment ?? "sin ambiente"} y la aplicación está en ${gateway.environment}. Revisión manual: no se concilia entre ambientes.`,
-      { retry: false, releaseRequest: false },
     )
   }
   const last = await gateway.lastAuthorized(point, type)
   if (last < number) return "not_authorized"
 
   const voucher = await gateway.consult(point, number, type)
-  if (
-    voucher?.cae &&
-    voucher.caeDueDate &&
-    cents(voucher.total) === cents(order.invoice_requested_total) &&
-    (!order.invoice_requested_date || voucher.voucherDate === order.invoice_requested_date)
-  ) {
+  const mismatches = invoiceReconciliationMismatches(voucher, {
+    pointOfSale: point,
+    voucherType: type,
+    voucherNumber: number,
+    total: order.invoice_requested_total,
+    date: order.invoice_requested_date,
+    receiver: invoiceReceiverFromSnapshot(order),
+  })
+  if (voucher?.cae && voucher.caeDueDate && mismatches.length === 0) {
     return complete(admin, order, {
       environment: gateway.environment,
       pointOfSale: point,
@@ -240,13 +330,14 @@ async function reconcile(
     })
   }
 
-  // El número existe en ARCA pero no coincide con esta venta: nunca se
-  // adopta ni se pide otro número. Requiere revisión humana.
-  return fail(
+  // El número existe en ARCA pero no coincide con esta venta (o ARCA no
+  // informa lo suficiente para afirmarlo): nunca se adopta ni se pide otro
+  // número. Requiere revisión humana.
+  return block(
     admin,
     order,
-    `ARCA tiene autorizado el comprobante ${point}-${number} con otros datos. Revisión manual: no se reintenta automáticamente.`,
-    { retry: false, releaseRequest: false },
+    "reconciliation_conflict",
+    `ARCA tiene autorizado el comprobante ${point}-${number} y no coincide con esta venta (${mismatches.join(", ")}). Revisión manual: no se adopta ni se pide otro CAE.`,
   )
 }
 
@@ -283,6 +374,14 @@ export async function processArcaInvoice(
       return fail(admin, order, "El pedido tiene un total inválido para facturar.", { retry: false, releaseRequest: false })
     }
 
+    // Receptor fiscal ANTES de pedir número: sin datos obligatorios no se
+    // contacta a ARCA y la obligación queda bloqueada, visible en Admin.
+    const resolution = resolveInvoiceReceiver(await loadReceiverInputs(admin, order.id), total)
+    if (!resolution.ok) {
+      return block(admin, order, resolution.reason, resolution.message)
+    }
+    const receiver = resolution.receiver
+
     const last = await gateway.lastAuthorized(pointOfSale, FACTURA_C_VOUCHER_TYPE)
     const lastVoucher = await gateway.consult(pointOfSale, last, FACTURA_C_VOUCHER_TYPE)
     const issueDate = argentinaDate(now())
@@ -302,6 +401,11 @@ export async function processArcaInvoice(
       p_total: total,
       p_date: issueDate.arca,
       p_environment: gateway.environment,
+      p_receiver_doc_type: receiver.docType,
+      p_receiver_doc_number: receiver.docNumber,
+      p_receiver_name: receiver.name,
+      p_receiver_vat_condition: receiver.vatCondition,
+      p_receiver_source: receiver.source,
     })
 
     let authorization: FecaeResult
@@ -312,6 +416,11 @@ export async function processArcaInvoice(
         voucherNumber,
         voucherDate: issueDate.arca,
         total,
+        receiver: {
+          docType: receiver.docType,
+          docNumber: receiver.docNumber,
+          vatCondition: receiver.vatCondition,
+        },
       })
     } catch (error) {
       return fail(admin, order, gateway.describeError(error), {
@@ -323,11 +432,11 @@ export async function processArcaInvoice(
     }
 
     if (authorization.voucherNumber !== voucherNumber) {
-      return fail(
+      return block(
         admin,
         order,
+        "reconciliation_conflict",
         `ARCA autorizó el comprobante ${authorization.voucherNumber} en lugar del ${voucherNumber}. Revisión manual.`,
-        { retry: false, releaseRequest: false },
       )
     }
 

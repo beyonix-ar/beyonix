@@ -122,8 +122,14 @@ function hasShippingEvidence(order: Order) {
     Boolean(order.andreani_handed_over_at || order.andreani_envio_id || order.tracking_number || order.andreani_tracking)
 }
 
+/**
+ * ARCA disponible (configuración válida, kill switch y control activos). null:
+ * sólo avanzan las cancelaciones cuya NC C ya está autorizada; nunca se emite.
+ */
+export type AutomaticCancellationArca = { gateway: ArcaInvoiceGateway; pointOfSale: number } | null
+
 export async function processAutomaticCancellation(
-  admin: Admin, orderId: number, gateway: ArcaInvoiceGateway, pointOfSale: number,
+  admin: Admin, orderId: number, arca: AutomaticCancellationArca,
   deps: AutomaticCancellationDependencies = defaultDependencies,
 ): Promise<Result> {
   const order = await loadOrder(admin, orderId)
@@ -136,7 +142,7 @@ export async function processAutomaticCancellation(
     return { status: "pending", reason: "INVOICE_PENDING" }
   }
   const environment = parseArcaEnvironment(order.invoice_arca_environment)
-  if (environment !== gateway.environment) return { status: "manual", reason: "ARCA_ENVIRONMENT_MISMATCH" }
+  if (arca && environment !== arca.gateway.environment) return { status: "manual", reason: "ARCA_ENVIRONMENT_MISMATCH" }
 
   const notes = await loadNotes(admin, orderId)
   if (notes.some((note) => note.destination !== "external_refund" || note.created_by !== null ||
@@ -149,6 +155,8 @@ export async function processAutomaticCancellation(
   const activeNotes = notes.filter((note) => note.status !== "error")
   if (activeNotes.length > 1) return { status: "manual", reason: "CREDIT_NOTE_CONFLICT" }
   let note = activeNotes[0]
+  // Emitir (o conciliar) una NC exige ARCA: sin él, queda bloqueada y visible.
+  if (!arca && note?.status !== "authorized") return { status: "pending", reason: "ARCA_UNAVAILABLE" }
   if (!note) {
     if (!order.credit_note_required) return { status: "manual", reason: "CREDIT_NOTE_NOT_REQUIRED" }
     const noteId = await reserveCancellationNote(admin, order, notes)
@@ -157,6 +165,8 @@ export async function processAutomaticCancellation(
       created_by: null, operation_type: "cancelacion_antes_despacho" }
   }
   if (note.status === "processing") {
+    if (!arca) return { status: "pending", reason: "ARCA_UNAVAILABLE" }
+    const { gateway, pointOfSale } = arca
     await setCancellationNoteMetadata(admin, order, note.id)
     const result = await deps.emitCreditNote(admin, {
       noteId: note.id, gateway, pointOfSale,
@@ -202,21 +212,24 @@ export async function processAutomaticCancellation(
 export const AUTO_CANCELLATION_MAX_ATTEMPTS = 12
 
 export async function runAutomaticCancellationBatch(
-  admin: Admin, gateway: ArcaInvoiceGateway, pointOfSale: number,
+  admin: Admin, arca: AutomaticCancellationArca,
   { limit = 50, deadlineMs = 45_000, deps = defaultDependencies }:
     { limit?: number; deadlineMs?: number; deps?: AutomaticCancellationDependencies } = {},
 ) {
   const deadline = Date.now() + deadlineMs
   const summary = { checked: 0, completed: 0, pending: 0, manual: 0, errors: 0 }
   while (summary.checked < limit && Date.now() < deadline) {
-    const { data, error } = await admin.rpc("claim_auto_cancellation", { p_lease: "5 minutes" })
+    // Con ARCA disponible se llama igual que antes de 20261205125000 (compatible
+    // con una base sin esa migración); sin ARCA sólo toma NC C ya autorizadas.
+    const { data, error } = await admin.rpc("claim_auto_cancellation",
+      arca ? { p_lease: "5 minutes" } : { p_lease: "5 minutes", p_arca_available: false })
     if (error) throw new Error(error.message)
     const claimed = (Array.isArray(data) ? data[0] : data) as Order | null
     if (!claimed) break
     summary.checked += 1
     let status: Result = { status: "pending", reason: "RETRY" }
     try {
-      status = await processAutomaticCancellation(admin, claimed.id, gateway, pointOfSale, deps)
+      status = await processAutomaticCancellation(admin, claimed.id, arca, deps)
       summary[status.status] += 1
     } catch (cause) {
       summary.errors += 1

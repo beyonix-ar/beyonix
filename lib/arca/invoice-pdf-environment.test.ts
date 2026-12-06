@@ -19,6 +19,7 @@ const baseOrder: InvoicePdfOrder = {
   invoice_cae_due: "2026-10-05",
   invoice_created_at: "2026-09-25T12:26:29.294Z",
   arca_environment: "homologation",
+  receiver: { docType: 99, docNumber: 0, name: null, vatCondition: 5 },
   orden_items: [{ cantidad: 1, precio: 900, productos: { nombre: "Trípode" } }],
 }
 

@@ -7,6 +7,7 @@ import {
   type InvoicePdfOrder,
 } from "@/lib/arca/invoice-pdf"
 import { loadFiscalInvoiceTotal, loadFiscalPdfItems } from "@/lib/arca/invoice-pdf-data"
+import { creditNoteReceiverFromRow, invoiceReceiverFromSnapshot } from "@/lib/arca/fiscal-receiver"
 
 type CreditNotePdfRecord = {
   id: string
@@ -21,6 +22,10 @@ type CreditNotePdfRecord = {
   cae_due: string
   authorized_at: string
   reason: string
+  receiver_doc_type?: number | null
+  receiver_doc_number?: number | string | null
+  receiver_name?: string | null
+  receiver_vat_condition?: number | null
   order_credit_note_items?: Array<{
     quantity: number
     total_amount: number | string
@@ -29,14 +34,39 @@ type CreditNotePdfRecord = {
   }>
 }
 
+export type FiscalVoucherPdfResult =
+  | { ok: true; pdf: Uint8Array; filename: string; voucher: { type: 11 | 13; point: number; number: number } }
+  | { ok: false; status: number; error: string }
+
 export async function renderAdminInvoicePdf(
   admin: AdminApiAuth["admin"],
   orderId: number,
   documentType: "invoice" | "credit_note",
   requestedNoteId: string | null = null,
 ) {
+  const result = await buildFiscalVoucherPdf(admin, orderId, documentType, requestedNoteId)
+  if (!result.ok) return NextResponse.json({ error: result.error }, { status: result.status })
+  return new NextResponse(Buffer.from(result.pdf), {
+    headers: {
+      "Content-Type": "application/pdf",
+      "Content-Disposition": `inline; filename="${result.filename}"`,
+      "Cache-Control": "private, no-store",
+    },
+  })
+}
+
+/**
+ * PDF de un comprobante autorizado (Factura C o NC C) con el receptor con el
+ * que ARCA lo autorizó. Lo usan la descarga de Admin y el envío por correo.
+ */
+export async function buildFiscalVoucherPdf(
+  admin: AdminApiAuth["admin"],
+  orderId: number,
+  documentType: "invoice" | "credit_note",
+  requestedNoteId: string | null = null,
+): Promise<FiscalVoucherPdfResult> {
   if (!Number.isInteger(orderId) || orderId <= 0) {
-    return NextResponse.json({ error: "Orden inválida." }, { status: 400 })
+    return { ok: false, status: 400, error: "Orden inválida." }
   }
 
   const { data: order, error: orderError } = await admin
@@ -52,17 +82,11 @@ export async function renderAdminInvoicePdf(
       message: orderError.message,
       code: orderError.code,
     })
-    return NextResponse.json(
-      { error: "No se pudieron recuperar los datos de la factura." },
-      { status: 500 },
-    )
+    return { ok: false, status: 500, error: "No se pudieron recuperar los datos de la factura." }
   }
 
   if (!order || order.invoice_status !== "authorized") {
-    return NextResponse.json(
-      { error: "La factura no está disponible." },
-      { status: 404 },
-    )
+    return { ok: false, status: 404, error: "La factura no está disponible." }
   }
 
   if (
@@ -72,10 +96,7 @@ export async function renderAdminInvoicePdf(
     !order.invoice_cae_due ||
     !order.invoice_created_at
   ) {
-    return NextResponse.json(
-      { error: "La factura autorizada tiene datos incompletos." },
-      { status: 409 },
-    )
+    return { ok: false, status: 409, error: "La factura autorizada tiene datos incompletos." }
   }
 
   let creditNoteRecord: CreditNotePdfRecord | null = null
@@ -93,10 +114,7 @@ export async function renderAdminInvoicePdf(
 
     const { data: noteRows, error: noteError } = await noteQuery
     if (noteError) {
-      return NextResponse.json(
-        { error: "No se pudo recuperar la nota de crédito autorizada." },
-        { status: 500 },
-      )
+      return { ok: false, status: 500, error: "No se pudo recuperar la nota de crédito autorizada." }
     }
     creditNoteRecord = (noteRows?.[0] ?? null) as CreditNotePdfRecord | null
   }
@@ -111,10 +129,7 @@ export async function renderAdminInvoicePdf(
       !creditNoteRecord.authorized_at ||
       Number(creditNoteRecord.total_amount ?? 0) <= 0)
   ) {
-    return NextResponse.json(
-      { error: "La nota de crédito autorizada tiene datos incompletos." },
-      { status: 409 },
-    )
+    return { ok: false, status: 409, error: "La nota de crédito autorizada tiene datos incompletos." }
   }
 
   const { data: itemRows, error: itemsError } = await admin
@@ -129,10 +144,7 @@ export async function renderAdminInvoicePdf(
       message: itemsError.message,
       code: itemsError.code,
     })
-    return NextResponse.json(
-      { error: "No se pudo recuperar el detalle de la factura." },
-      { status: 500 },
-    )
+    return { ok: false, status: 500, error: "No se pudo recuperar el detalle de la factura." }
   }
 
   let fiscalItems
@@ -146,7 +158,7 @@ export async function renderAdminInvoicePdf(
     originalFiscalTotal = total
   } catch (error) {
     console.error("ADMIN_INVOICE_PDF_DETAIL_ERROR", { orderId, message: error instanceof Error ? error.message : String(error) })
-    return NextResponse.json({ error: "No se pudo recuperar el detalle de la factura." }, { status: 500 })
+    return { ok: false, status: 500, error: "No se pudo recuperar el detalle de la factura." }
   }
   const orderRecord = order as Record<string, unknown>
   const isCreditNote = documentType === "credit_note"
@@ -190,6 +202,9 @@ export async function renderAdminInvoicePdf(
     total: isCreditNote
       ? Number(creditNoteRecord?.total_amount ?? 0)
       : originalFiscalTotal,
+    receiver: isCreditNote
+      ? creditNoteReceiverFromRow(creditNoteRecord) ?? invoiceReceiverFromSnapshot(order)
+      : invoiceReceiverFromSnapshot(order),
     cliente_dni:
       typeof order.cliente_dni === "string" && order.cliente_dni.trim()
         ? order.cliente_dni.trim()
@@ -255,17 +270,13 @@ export async function renderAdminInvoicePdf(
       step: "generar PDF",
       message: error instanceof Error ? error.message : String(error),
     })
-    return NextResponse.json(
-      { error: "No se pudo generar el PDF de la factura." },
-      { status: 500 },
-    )
+    return { ok: false, status: 500, error: "No se pudo generar el PDF de la factura." }
   }
 
-  return new NextResponse(Buffer.from(pdf), {
-    headers: {
-      "Content-Type": "application/pdf",
-      "Content-Disposition": `inline; filename="${invoicePdfFilename(invoiceOrder)}"`,
-      "Cache-Control": "private, no-store",
-    },
-  })
+  return {
+    ok: true,
+    pdf,
+    filename: invoicePdfFilename(invoiceOrder),
+    voucher: { type: isCreditNote ? 13 : 11, point: invoiceOrder.invoice_point, number: invoiceOrder.invoice_number },
+  }
 }

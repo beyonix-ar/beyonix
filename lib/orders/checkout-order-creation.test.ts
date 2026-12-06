@@ -100,6 +100,12 @@ test("normaliza carrito y cliente una sola vez sin perder Unicode", () => {
     cp_destino: "3230",
     localidad: "Paso de los Libres",
     provincia: "Corrientes",
+    // Sin sección de facturación: consumidor final con nombre y DNI (checkout-billing.test.ts).
+    billing_kind: "consumer_final",
+    billing_doc_type: 96,
+    billing_doc_number: 30123456,
+    billing_name: "María Muñoz",
+    billing_vat_condition: 5,
   })
   assert.equal(getCheckoutOrderCustomerValidationError(customer), "")
 })

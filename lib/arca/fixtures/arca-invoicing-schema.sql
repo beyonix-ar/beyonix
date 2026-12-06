@@ -34,7 +34,24 @@ create table public.ordenes (
   invoice_cae_due date,
   invoice_status text,
   invoice_error text,
-  invoice_created_at timestamptz
+  invoice_created_at timestamptz,
+  -- Comprador y datos que usan el receptor fiscal y el panel de obligaciones
+  -- (20261205120000 / 20261205122000).
+  usuario_id uuid,
+  cliente_nombre text,
+  cliente_email text,
+  cliente_dni text,
+  paid_at timestamptz,
+  test_order_at timestamptz,
+  created_at timestamptz not null default now()
+);
+
+create table public.profiles (
+  id uuid primary key,
+  nombre text,
+  dni text,
+  email text,
+  rol text
 );
 
 -- Tipos que declara begin_partial_credit_note (20261014100000 la redefine):
@@ -50,7 +67,10 @@ create table public.order_credit_notes (
   order_id bigint not null references public.ordenes(id),
   voucher_point integer,
   voucher_number bigint,
-  cae text
+  cae text,
+  status text,
+  arca_environment text,
+  authorized_at timestamptz
 );
 
 create table public.order_audit_events (
@@ -65,7 +85,7 @@ create table public.order_audit_events (
   created_at timestamptz not null default now()
 );
 
-grant all privileges on public.ordenes, public.order_credit_notes, public.order_audit_events to service_role;
+grant all privileges on public.ordenes, public.order_credit_notes, public.order_audit_events, public.profiles to service_role;
 grant usage, select on all sequences in schema public to service_role;
 
 -- RPC heredada tal como está en producción (baseline 2026-09-21): la

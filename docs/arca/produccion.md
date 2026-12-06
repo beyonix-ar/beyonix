@@ -6,6 +6,10 @@ El guard único es `requireArcaConfiguration()` (`lib/arca/configuration.ts`) y
 lo atraviesan la emisión manual, el worker automático, las notas de crédito,
 las conciliaciones y el diagnóstico.
 
+El procedimiento completo de activación (receptor fiscal, punto de venta
+exclusivo, migraciones, primera emisión controlada, correos y obligaciones
+históricas) está en [`ACTIVACION-PRODUCCION.md`](./ACTIVACION-PRODUCCION.md).
+
 ## Qué valida el guard
 
 | Chequeo | Error si… |
