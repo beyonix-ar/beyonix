@@ -44,6 +44,16 @@ const TERRITORIAL_CACHE_TTL_MS = 24 * 60 * 60 * 1000
 // expone el mismo contrato ({ asentamientos: [{ id, nombre }] }) y funciona.
 const GEOREF_API_URL =
   "https://apis.datos.gob.ar/georef/api/v1.0/asentamientos"
+// Descarga oficial completa del mismo dataset de asentamientos (mismos IDs y
+// nombres que la API, servida por otro origen). La API devolvió 521 (origen
+// caído) el 2026-12-07 mientras esta descarga seguía disponible: se usa solo
+// como respaldo cuando la API falla, cacheada en memoria (~5 MB, 1 vez/día).
+const GEOREF_BULK_SETTLEMENTS_URL =
+  "https://infra.datos.gob.ar/georef/asentamientos.json"
+const GEOREF_BULK_CACHE_KEY = "asentamientos"
+const CABA_LOCALITIES: readonly CheckoutLocalityOption[] = [
+  { id: "02", name: "CIUDAD AUTÓNOMA DE BUENOS AIRES" },
+]
 
 const PROVINCE_IDS = new Map([
   ["BUENOSAIRES", "06"],
@@ -103,6 +113,14 @@ const provinceLocalityRequests = new Map<
 >()
 const postalCodeCache = new Map<string, TimedCacheEntry<string[]>>()
 const postalCodeRequests = new Map<string, Promise<string[]>>()
+const georefBulkCache = new Map<
+  string,
+  TimedCacheEntry<Map<string, CheckoutLocalityOption[]>>
+>()
+const georefBulkRequests = new Map<
+  string,
+  Promise<Map<string, CheckoutLocalityOption[]>>
+>()
 
 export function isCheckoutDestinationCached(
   province: string,
@@ -229,56 +247,132 @@ export async function getCheckoutProvinceLocalities(
 ) {
   const resolvedProvince = resolveProvince(province)
 
+  // CABA siempre es una única localidad Andreani: no depende de Georef.
+  if (resolvedProvince.key === "CABA") {
+    return filterLocalitiesWithUsablePostalCode(resolvedProvince.key, [
+      ...CABA_LOCALITIES,
+    ])
+  }
+
+  const fetchImpl = dependencies.fetch ?? fetch
   const localities = await getCachedTerritorialData(
     resolvedProvince.key,
     provinceLocalityCache,
     provinceLocalityRequests,
     async () => {
-      const url = new URL(GEOREF_API_URL)
-      url.searchParams.set("provincia", resolvedProvince.id)
-      url.searchParams.set("campos", "id,nombre")
-      url.searchParams.set("max", "5000")
-
-      let response: Response
       try {
-        response = await (dependencies.fetch ?? fetch)(url, {
-          headers: { Accept: "application/json" },
-          signal: AbortSignal.timeout(8_000),
-          next: { revalidate: 86_400 },
-        })
-      } catch (error) {
-        logCheckoutDestinationFailure("localidades", province, error)
+        return await fetchGeorefProvinceLocalities(resolvedProvince.id, fetchImpl)
+      } catch (primaryError) {
+        logCheckoutDestinationFailure("localidades", province, primaryError)
+      }
+
+      try {
+        const byProvince = await getCachedTerritorialData(
+          GEOREF_BULK_CACHE_KEY,
+          georefBulkCache,
+          georefBulkRequests,
+          () => fetchGeorefBulkLocalities(fetchImpl),
+        )
+        const fallback = byProvince.get(resolvedProvince.id) ?? []
+        if (fallback.length === 0) {
+          throw new AndreaniError(
+            "INVALID_RESPONSE",
+            "La descarga oficial de Georef no tiene localidades para la provincia.",
+          )
+        }
+        return fallback
+      } catch (fallbackError) {
+        logCheckoutDestinationFailure("localidades", province, fallbackError)
         throw new AndreaniError(
           "SERVICE_UNAVAILABLE",
           "No pudimos cargar las localidades.",
           { retryable: true },
         )
       }
-
-      if (!response.ok) {
-        const error = new AndreaniError(
-          "SERVICE_UNAVAILABLE",
-          "No pudimos cargar las localidades.",
-          { status: response.status, retryable: true },
-        )
-        logCheckoutDestinationFailure("localidades", province, error)
-        throw error
-      }
-
-      const georefLocalities = parseGeorefLocalities(await response.json())
-      if (resolvedProvince.key === "CABA") {
-        return [
-          {
-            id: "02",
-            name: "CIUDAD AUTÓNOMA DE BUENOS AIRES",
-          },
-        ]
-      }
-      return georefLocalities
     },
   )
 
   return filterLocalitiesWithUsablePostalCode(resolvedProvince.key, localities)
+}
+
+async function fetchGeorefJson(
+  fetchImpl: typeof fetch,
+  url: URL | string,
+  init: RequestInit & { next?: { revalidate: number } },
+): Promise<unknown> {
+  const response = await fetchImpl(url, {
+    ...init,
+    headers: { Accept: "application/json" },
+  })
+  if (!response.ok) {
+    throw new AndreaniError(
+      "SERVICE_UNAVAILABLE",
+      "No pudimos cargar las localidades.",
+      { status: response.status, retryable: true },
+    )
+  }
+  return response.json()
+}
+
+async function fetchGeorefProvinceLocalities(
+  provinceId: string,
+  fetchImpl: typeof fetch,
+): Promise<CheckoutLocalityOption[]> {
+  const url = new URL(GEOREF_API_URL)
+  url.searchParams.set("provincia", provinceId)
+  url.searchParams.set("campos", "id,nombre")
+  url.searchParams.set("max", "5000")
+
+  return parseGeorefLocalities(
+    await fetchGeorefJson(fetchImpl, url, {
+      signal: AbortSignal.timeout(8_000),
+      next: { revalidate: 86_400 },
+    }),
+  )
+}
+
+async function fetchGeorefBulkLocalities(
+  fetchImpl: typeof fetch,
+): Promise<Map<string, CheckoutLocalityOption[]>> {
+  // ~5 MB: supera el límite de 2 MB de la caché de datos de Next, así que se
+  // cachea solo en memoria (georefBulkCache) y nunca en la caché de fetch.
+  const payload = await fetchGeorefJson(fetchImpl, GEOREF_BULK_SETTLEMENTS_URL, {
+    signal: AbortSignal.timeout(20_000),
+    cache: "no-store",
+  })
+  const records =
+    payload && typeof payload === "object"
+      ? (payload as { asentamientos?: unknown }).asentamientos
+      : undefined
+  if (!Array.isArray(records)) {
+    throw new AndreaniError(
+      "INVALID_RESPONSE",
+      "Georef devolvió un listado territorial inválido.",
+    )
+  }
+
+  const recordsByProvince = new Map<string, unknown[]>()
+  for (const record of records) {
+    if (!record || typeof record !== "object") continue
+    const provinceRef = (record as { provincia?: unknown }).provincia
+    const provinceId =
+      provinceRef && typeof provinceRef === "object"
+        ? (provinceRef as { id?: unknown }).id
+        : undefined
+    if (typeof provinceId !== "string") continue
+    const bucket = recordsByProvince.get(provinceId)
+    if (bucket) bucket.push(record)
+    else recordsByProvince.set(provinceId, [record])
+  }
+
+  const localitiesByProvince = new Map<string, CheckoutLocalityOption[]>()
+  for (const [provinceId, provinceRecords] of recordsByProvince) {
+    localitiesByProvince.set(
+      provinceId,
+      parseGeorefLocalities({ asentamientos: provinceRecords }),
+    )
+  }
+  return localitiesByProvince
 }
 
 export async function getCheckoutPostalCodes(
@@ -387,4 +481,6 @@ export function resetCheckoutDestinationStateForTests() {
   provinceLocalityRequests.clear()
   postalCodeCache.clear()
   postalCodeRequests.clear()
+  georefBulkCache.clear()
+  georefBulkRequests.clear()
 }

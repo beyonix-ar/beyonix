@@ -157,6 +157,107 @@ test("cambiar de provincia no reutiliza el catálogo de localidades de otra (sin
   assert.deepEqual(chubut.map((l) => l.name).sort(), ["PUERTO MADRYN", "TRELEW"])
 })
 
+function bulkSettlement(id: string, nombre: string, provinceId: string) {
+  return { id, nombre, provincia: { id: provinceId, nombre: "x" } }
+}
+
+function fakeGeorefApiDownFetch(bulkBody: unknown, calls: string[] = []) {
+  return async (input: URL | RequestInfo) => {
+    const url = String(input)
+    calls.push(url)
+    if (url.includes("apis.datos.gob.ar")) {
+      return new Response("error code: 521", { status: 521 })
+    }
+    return new Response(JSON.stringify(bulkBody), {
+      status: 200,
+      headers: { "Content-Type": "application/json" },
+    })
+  }
+}
+
+test("Georef API caída (521): las localidades salen de la descarga oficial, filtradas por provincia", async () => {
+  resetCheckoutDestinationStateForTests()
+  const calls: string[] = []
+  const fetchImpl = fakeGeorefApiDownFetch(
+    {
+      asentamientos: [
+        bulkSettlement("82084270", "Rosario", "82"),
+        bulkSettlement("82063170", "Santa Fe", "82"),
+        bulkSettlement("14014010", "Córdoba", "14"),
+      ],
+    },
+    calls,
+  )
+
+  const santaFe = await getCheckoutProvinceLocalities("Santa Fe", { fetch: fetchImpl })
+  const cordoba = await getCheckoutProvinceLocalities("Córdoba", { fetch: fetchImpl })
+
+  assert.deepEqual(santaFe.map((l) => l.name), ["ROSARIO", "SANTA FE"])
+  assert.deepEqual(cordoba.map((l) => l.name), ["CÓRDOBA"])
+  assert.equal(
+    calls.filter((url) => url.includes("infra.datos.gob.ar")).length,
+    1,
+    "la descarga completa se baja una sola vez y se reutiliza para todas las provincias",
+  )
+})
+
+test("Georef API caída: los códigos postales siguen validando la localidad contra el catálogo oficial", async () => {
+  resetCheckoutDestinationStateForTests()
+  const result = await getCheckoutPostalCodes("Santa Fe", "rosario", {
+    fetch: fakeGeorefApiDownFetch({
+      asentamientos: [bulkSettlement("82084270", "Rosario", "82")],
+    }),
+    getAndreaniLocalities: async (): Promise<AndreaniLocality[]> => [
+      {
+        idDeProvLocalidad: 1,
+        localidad: "ROSARIO",
+        provincia: "SANTA FE",
+        codigosPostales: ["2000", "2001"],
+      },
+    ],
+  })
+
+  assert.equal(result.locality, "ROSARIO")
+  assert.deepEqual(result.postalCodes, ["2000", "2001"])
+
+  await assert.rejects(
+    getCheckoutPostalCodes("Santa Fe", "Inventada", {
+      fetch: fakeGeorefApiDownFetch({
+        asentamientos: [bulkSettlement("82084270", "Rosario", "82")],
+      }),
+      getAndreaniLocalities: async () => [],
+    }),
+    (error: unknown) => error instanceof AndreaniError && error.code === "VALIDATION_ERROR",
+  )
+})
+
+test("CABA no depende de Georef: responde aunque toda la red territorial esté caída", async () => {
+  resetCheckoutDestinationStateForTests()
+  let fetchCalls = 0
+  const localities = await getCheckoutProvinceLocalities("CABA", {
+    fetch: async () => {
+      fetchCalls += 1
+      return new Response("error code: 521", { status: 521 })
+    },
+  })
+
+  assert.deepEqual(localities.map((l) => l.name), ["CIUDAD AUTÓNOMA DE BUENOS AIRES"])
+  assert.equal(fetchCalls, 0)
+})
+
+test("API y descarga oficial caídas: error reintentable, nunca una lista inventada", async () => {
+  resetCheckoutDestinationStateForTests()
+  await assert.rejects(
+    getCheckoutProvinceLocalities("Santa Fe", {
+      fetch: async () => new Response("error code: 521", { status: 521 }),
+    }),
+    (error: unknown) =>
+      error instanceof AndreaniError &&
+      error.code === "SERVICE_UNAVAILABLE" &&
+      error.retryable === true,
+  )
+})
+
 test("el catálogo de referencia territorial ya no fuerza QA -- usa el mismo ambiente que la tarifa", () => {
   const source = readFileSync(new URL("./checkout-destinations.ts", import.meta.url), "utf8")
 
