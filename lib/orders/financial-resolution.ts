@@ -265,3 +265,28 @@ export function financialHumanStatus(status: string | null): FinancialHumanStatu
   if (status === "error") return "Error"
   return "Pendiente"
 }
+
+export type FinancialCreditNoteFacts = {
+  status: string
+  destination: string
+  cae: string | null
+  settlement_status: string | null
+  total_amount: number
+  external_amount: number | null
+}
+
+/**
+ * NC del reintegro externo ya emitida (CAE) y ya aplicada (`completado`) por
+ * el importe de la resolución. Pasa cuando el reintegro de Mercado Pago se
+ * confirmó fuera del intento (conciliación o webhook después de una respuesta
+ * perdida): no hay nada fiscal pendiente y nunca corresponde otra NC. Sólo
+ * dinero externo; el saldo BEYONIX tiene su propio circuito.
+ */
+export function externalRefundCreditNoteSettled(notes: readonly FinancialCreditNoteFacts[], amount: number) {
+  const settled = notes.filter((note) =>
+    note.destination === "external_refund" && note.status === "authorized" && Boolean(note.cae) &&
+    note.settlement_status === "completado")
+  if (!settled.length || notes.some((note) => note.destination === "external_refund" && ["processing", "error"].includes(note.status))) return false
+  const settledAmount = settled.reduce((sum, note) => sum + Number(note.external_amount ?? note.total_amount), 0)
+  return Math.round(settledAmount * 100) >= Math.round(amount * 100)
+}

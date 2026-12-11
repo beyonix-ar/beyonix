@@ -9,6 +9,7 @@ import {
   type DeviceType,
 } from "@/lib/analytics/product-view-event"
 import { createAdminClient } from "@/lib/supabase/admin"
+import { logAccessTokenFailure, verifyAccessToken } from "@/lib/auth/verify-access-token"
 
 /**
  * Beacons públicos de Analítica (product_view, add_to_cart, search,
@@ -43,16 +44,27 @@ function resolveClientKey(request: Request) {
   return getAnalyticsClientKey(getTrustedClientIp(request), secret)
 }
 
-/** Usuario autenticado verificado, o `null`. Un token inválido no rechaza el evento: lo vuelve anónimo. */
+/**
+ * Usuario autenticado verificado, o `null`. Un token inválido (malformado,
+ * vencido, firma inválida) no rechaza el evento: lo vuelve anónimo. Si Auth no
+ * respondió (o falló algo inesperado) NO se registra el evento: no se sabe si
+ * es del equipo interno, y contarlo como anónimo inflaría la demanda.
+ */
 async function resolveViewer(admin: AdminClient, request: Request) {
   const token = request.headers.get("authorization")?.replace(/^Bearer\s+/i, "").trim()
   if (!token) return { userId: null, internal: false }
 
-  const { data, error } = await admin.auth.getClaims(token)
-  const userId = typeof data?.claims?.sub === "string" ? data.claims.sub : null
-  if (error || !userId) return { userId: null, internal: false }
+  const verification = await verifyAccessToken(admin, token)
+  if (verification.status === "unavailable" || verification.status === "error") {
+    logAccessTokenFailure("ANALYTICS_BEACON", verification)
+    return { unavailable: true as const }
+  }
+  if (verification.status !== "valid") return { userId: null, internal: false }
+  const userId = verification.claims.sub
 
-  const { data: profile } = await admin.from("profiles").select("rol").eq("id", userId).maybeSingle()
+  const { data: profile, error: profileError } = await admin.from("profiles").select("rol").eq("id", userId).maybeSingle()
+  // Sin poder leer el rol no se sabe si es tráfico interno: no se registra (503, el navegador reintenta).
+  if (profileError) return { unavailable: true as const }
   const role = profile?.rol
   return { userId, internal: isUserRole(role) && isInternalRole(role) }
 }
@@ -86,6 +98,7 @@ export async function handleAnalyticsBeacon<Payload>(request: Request, beacon: A
   try {
     const admin = createAdminClient()
     const viewer = await resolveViewer(admin, request)
+    if ("unavailable" in viewer) return UNAVAILABLE()
     // La navegación del equipo (Admin, operadores) no es demanda de clientes.
     if (viewer.internal) return NO_CONTENT()
 

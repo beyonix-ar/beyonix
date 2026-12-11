@@ -107,7 +107,9 @@ test("las APIs admin verifican JWT y rol actual antes de exponer datos", () => {
   const auth = source("lib/auth/admin-api.ts")
   const shell = source("app/admin/admin-client.tsx")
 
-  assert.match(auth, /auth\.getClaims\(token\)/)
+  // La verificación del token sigue pasando por getClaims, ahora en verify-access-token.ts.
+  assert.match(auth, /verifyAccessToken\(admin, token\)/)
+  assert.match(source("lib/auth/verify-access-token.ts"), /admin\.auth\.getClaims\(trimmed\)/)
   assert.match(auth, /from\("profiles"\)/)
   assert.match(auth, /!isInternalRole\(role\)/)
   assert.match(shell, /hasResolvedInternalAccess && !routeDenied\s*\? children/)

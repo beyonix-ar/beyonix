@@ -5,7 +5,6 @@ import test from "node:test"
 import {
   getCheckoutShippingOptionKey,
   isCheckoutShippingSelectionLost,
-  keepPendingLocalDeliverySelection,
   LOCAL_DELIVERY_OPTION_KEY,
   resolveCheckoutShippingSelection,
   sortCheckoutShippingOptions,
@@ -42,19 +41,38 @@ test("una elección vigente se conserva (incluida Andreani aunque Envío BEYONIX
   assert.equal(resolveCheckoutShippingSelection(LOCAL_DELIVERY_OPTION_KEY, options), LOCAL_DELIVERY_OPTION_KEY)
 })
 
-test("cambio de CP a uno no habilitado: Envío BEYONIX desaparece y la selección queda inválida, sin pasar sola a Andreani", () => {
+test("cambio de CP a uno fuera de cobertura: Envío BEYONIX desaparece y la elección se LIMPIA, sin pasar sola a Andreani", () => {
   const andreaniOnly = [opt(ANDREANI_HOME), opt(ANDREANI_BRANCH)]
-  const kept = resolveCheckoutShippingSelection(LOCAL_DELIVERY_OPTION_KEY, andreaniOnly)
-  // Queda pendiente: no coincide con ninguna opción visible → no hay envío elegido.
-  assert.equal(kept, LOCAL_DELIVERY_OPTION_KEY)
-  assert.equal(andreaniOnly.some((option) => option.key === kept), false)
-  assert.equal(isCheckoutShippingSelectionLost(kept, andreaniOnly), true)
-  // Al reiniciar el destino (CP incompleto) la elección pendiente no se borra:
-  assert.equal(keepPendingLocalDeliverySelection(LOCAL_DELIVERY_OPTION_KEY), LOCAL_DELIVERY_OPTION_KEY)
-  // ...pero una de Andreani sí (comportamiento previo).
-  assert.equal(keepPendingLocalDeliverySelection(ANDREANI_HOME), null)
-  // Cuando el cliente elige otra opción, deja de estar perdida.
+  // La elección anterior deja de ofrecerse: se detecta...
+  assert.equal(isCheckoutShippingSelectionLost(LOCAL_DELIVERY_OPTION_KEY, andreaniOnly), true)
+  // ...y se limpia: no queda ninguna opción elegida (el cliente elige entre las disponibles).
+  assert.equal(resolveCheckoutShippingSelection(LOCAL_DELIVERY_OPTION_KEY, andreaniOnly), null)
+  // Después de limpiarla no se sugiere sola otra modalidad con otro precio.
+  assert.equal(resolveCheckoutShippingSelection(null, andreaniOnly, { suggest: false }), null)
+  // Ni siquiera si Envío BEYONIX vuelve a estar disponible: el cliente elige.
+  assert.equal(resolveCheckoutShippingSelection(null, [opt(LOCAL_DELIVERY_OPTION_KEY), ...andreaniOnly], { suggest: false }), null)
+  // Cuando el cliente elige otra opción, deja de estar perdida y se conserva.
   assert.equal(isCheckoutShippingSelectionLost(ANDREANI_HOME, andreaniOnly), false)
+  assert.equal(resolveCheckoutShippingSelection(ANDREANI_BRANCH, andreaniOnly, { suggest: false }), ANDREANI_BRANCH)
+})
+
+test("dentro de cobertura Envío BEYONIX se ofrece y se conserva normalmente", () => {
+  const all = [opt(LOCAL_DELIVERY_OPTION_KEY), opt(ANDREANI_HOME), opt(ANDREANI_BRANCH)]
+  assert.equal(resolveCheckoutShippingSelection(LOCAL_DELIVERY_OPTION_KEY, all), LOCAL_DELIVERY_OPTION_KEY)
+  assert.equal(isCheckoutShippingSelectionLost(LOCAL_DELIVERY_OPTION_KEY, all), false)
+})
+
+test("checkout: fuera de cobertura no hay aviso rojo de Envío BEYONIX; la elección perdida se limpia", () => {
+  const page = readFileSync("app/checkout/page.tsx", "utf8").replace(/\r\n/g, "\n")
+  assert.doesNotMatch(page, /no está disponible para este código postal/)
+  assert.doesNotMatch(page, /localDeliverySelectionLost && isDestinationQuotable/)
+  assert.doesNotMatch(page, /keepPendingLocalDeliverySelection/)
+  // La elección perdida se limpia y bloquea la sugerencia automática hasta que el cliente elija.
+  assert.match(page, /if \(!localDeliverySelectionLost\) return\n\s+shippingSuggestionBlockedRef\.current = true\n\s+setSelectedShippingKey\(null\)/)
+  assert.match(page, /suggest: !shippingSuggestionBlockedRef\.current/)
+  assert.match(page, /shippingSuggestionBlockedRef\.current = false\n\s+setSelectedShippingKey\(option\.key\)/)
+  // Las validaciones reales siguen: sin elección, continuar marca el error de selección.
+  assert.match(page, /setShippingSelectionMissing\(true\)/)
 })
 
 test("una opción de Andreani que ya no existe vuelve a la sugerida (comportamiento previo de Andreani)", () => {

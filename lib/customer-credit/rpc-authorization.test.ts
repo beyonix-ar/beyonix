@@ -199,6 +199,9 @@ test("las RPC base sólo tienen consumidores directos en el módulo server-only"
   assert.match(admin, /SUPABASE_SERVICE_ROLE_KEY/)
   const auth = readFileSync(join(root, "lib/auth/admin-api.ts"), "utf8")
   assert.match(auth, /const admin = createAdminClient\(\)/)
-  assert.match(auth, /getClaims\(token\)/)
+  // La verificación del token sigue pasando por getClaims, ahora en verify-access-token.ts.
+  assert.match(auth, /verifyAccessToken\(admin, token\)/)
+  const verify = readFileSync(join(root, "lib/auth/verify-access-token.ts"), "utf8")
+  assert.match(verify, /admin\.auth\.getClaims\(trimmed\)/)
   assert.match(auth, /allowedRoles\.includes\(role\)/)
 })

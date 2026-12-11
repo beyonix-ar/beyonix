@@ -12,7 +12,7 @@ import { createWsfeInvoiceGateway } from "@/lib/arca/wsfe-invoice-gateway"
 import { andreaniHandedOverAt, isOrderDispatchCutoffReached } from "./dispatch-cutoff"
 import { ensureSaleInvoiced, hasPendingInvoiceObligation } from "./fiscal-sequencing"
 import {
-  deriveFinancialReturnContext, deriveMerchandiseSituation, financialHumanStatus, getEffectiveFinancialResolutionStatus, getFinancialResolutionMode, resolveOrderFinancialOptions,
+  deriveFinancialReturnContext, deriveMerchandiseSituation, externalRefundCreditNoteSettled, financialHumanStatus, getEffectiveFinancialResolutionStatus, getFinancialResolutionMode, resolveOrderFinancialOptions,
   type FinancialChoice, type FinancialResolutionFacts, type ReturnMoneyDecision, type ReturnPhysicalState,
 } from "./financial-resolution"
 
@@ -203,6 +203,10 @@ async function ensureCreditNote(admin: Admin, context: NonNullable<Awaited<Retur
   if (relevant.some((note) => note.status === "error")) {
     fail("La nota de crédito anterior requiere revisión fiscal. No se emitió otra.")
   }
+  // Reintegro confirmado fuera del intento (respuesta perdida y luego
+  // conciliada): la NC ya está emitida y aplicada. Nada fiscal pendiente; el
+  // cierre igual exige que Mercado Pago confirme el reintegro a continuación.
+  if (destination === "external_refund" && externalRefundCreditNoteSettled(relevant, resolution.amount)) return
   if (!creditNoteRequired) return
   const claim = context.claims.find((item) => item.failure_type === "cancelar_compra" && ["aprobado", "reintegro_pendiente"].includes(item.status))
   // Cancelación directa de Admin: no hay reclamo; la auditoría la autoriza (también en la base).

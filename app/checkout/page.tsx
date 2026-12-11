@@ -234,7 +234,6 @@ import {
 import {
   getCheckoutShippingOptionKey,
   isCheckoutShippingSelectionLost,
-  keepPendingLocalDeliverySelection,
   LOCAL_DELIVERY_OPTION_KEY,
   resolveCheckoutShippingSelection,
   sortCheckoutShippingOptions,
@@ -663,6 +662,13 @@ export default function CheckoutPage() {
   // ¿Envío BEYONIX se ofrece en este render? Lo lee la cotización de Andreani
   // al elegir la opción sugerida (la primera del orden fijo).
   const localDeliveryAvailableRef = useRef(false)
+  // La elección anterior (Envío BEYONIX) se limpió porque dejó de ofrecerse:
+  // hasta que el cliente elija, no se sugiere sola otra modalidad con otro precio.
+  const shippingSuggestionBlockedRef = useRef(false)
+  const clearShippingSelection = (current: CheckoutShippingOptionKey | null) => {
+    if (current === LOCAL_DELIVERY_OPTION_KEY) shippingSuggestionBlockedRef.current = true
+    return null
+  }
   // Última calle/numero tipeados, leídos al momento de armar una cotización
   // real (no forman parte de la clave de caché ni disparan una cotización
   // nueva por sí solos -- ver `shippingQuoteDestination`/`buildShippingQuoteKey`).
@@ -980,6 +986,14 @@ export default function CheckoutPage() {
   // Envío BEYONIX elegido que dejó de ofrecerse (CP, carrito o configuración):
   // queda sin selección y el cliente vuelve a elegir.
   const localDeliverySelectionLost = isCheckoutShippingSelectionLost(selectedShippingKey, visibleShippingOptions)
+  useEffect(() => {
+    // Envío BEYONIX elegido que dejó de ofrecerse (CP fuera de cobertura,
+    // carrito o configuración): se limpia la elección, sin mensaje de error.
+    if (!localDeliverySelectionLost) return
+    shippingSuggestionBlockedRef.current = true
+    setSelectedShippingKey(null)
+    setSelectedSucursalId(null)
+  }, [localDeliverySelectionLost])
   const shippingCostReal =
     isLocalDeliverySelected ? 0 : selectedShippingOption?.price ?? 0
   const hasAndreaniQuote = !isLocalDeliverySelected && selectedShippingOption?.quoteStatus === "quoted"
@@ -1570,9 +1584,9 @@ export default function CheckoutPage() {
       setShippingLoading(false)
       setShippingQuoteCurrent(false)
       setShippingOptions([])
-      // Una elección de Envío BEYONIX queda pendiente: si el nuevo destino no
-      // es elegible, el cliente vuelve a elegir (nunca se cambia sola).
-      setSelectedShippingKey(keepPendingLocalDeliverySelection)
+      // Destino incompleto: no hay opciones. Si la elección era Envío BEYONIX,
+      // el cliente vuelve a elegir (nunca se cambia sola a otra modalidad).
+      setSelectedShippingKey(clearShippingSelection)
       setSelectedSucursalId(null)
       setShippingMessageTone("info")
       setShippingMessage(
@@ -1588,7 +1602,7 @@ export default function CheckoutPage() {
       setShippingLoading(false)
       setShippingQuoteCurrent(false)
       setShippingOptions([])
-      setSelectedShippingKey(keepPendingLocalDeliverySelection)
+      setSelectedShippingKey(clearShippingSelection)
       setSelectedSucursalId(null)
       setShippingMessage("")
       return
@@ -1637,7 +1651,13 @@ export default function CheckoutPage() {
       const selectable = localDeliveryAvailableRef.current
         ? [{ key: LOCAL_DELIVERY_OPTION_KEY }, ...options]
         : options
-      setSelectedShippingKey((current) => resolveCheckoutShippingSelection(current, selectable))
+      setSelectedShippingKey((current) => {
+        const next = resolveCheckoutShippingSelection(current, selectable, {
+          suggest: !shippingSuggestionBlockedRef.current,
+        })
+        if (current === LOCAL_DELIVERY_OPTION_KEY && next === null) shippingSuggestionBlockedRef.current = true
+        return next
+      })
       // La cotización quedó validada internamente (shippingQuoteCurrent ya
       // lo refleja) -- no hace falta mostrarle al cliente una confirmación
       // técnica neutra. Los mensajes de error reales siguen su propio
@@ -2911,6 +2931,7 @@ export default function CheckoutPage() {
                           type="button"
                           data-shipping-option={option.key}
                           onClick={() => {
+                            shippingSuggestionBlockedRef.current = false
                             setSelectedShippingKey(option.key)
                             setShippingSelectionMissing(false)
                             // Volver a domicilio no debe arrastrar una
@@ -2967,12 +2988,6 @@ export default function CheckoutPage() {
                       )
                     })}
                   </div>
-
-                  {localDeliverySelectionLost && isDestinationQuotable && (
-                    <CheckoutNotice tone="error">
-                      {LOCAL_DELIVERY_NAME} no está disponible para este código postal. Elegí otro método de envío.
-                    </CheckoutNotice>
-                  )}
 
                   {selectedShippingType === "sucursal" && hasAndreaniQuote && (
                     <div className="space-y-2">
