@@ -54,10 +54,10 @@ const replacementSummary = { kind: "cambio_producto", label: "Reemplazo del prod
 const rejectedSummary = { kind: "rechazado", label: "Reclamo no aprobado", detail: "Motivo: El producto presenta daño por mal uso.", amount: null, notice: "El reclamo no fue aprobado." }
 const automatic = [
   msg(2, "admin", "BEYONIX aceptó el cambio del producto.", "change_accepted"),
-  msg(3, "admin", "Generamos la devolución con Andreani.", "return_generated:2"),
+  msg(3, "admin", "Generamos la devolución.", "return_generated:2"),
   msg(4, "admin", "Recibimos tu producto en BEYONIX. Lo vamos a revisar.", "original_received"),
   msg(5, "admin", "Revisamos tu producto y te enviamos el reemplazo.", "replacement_dispatched:3"),
-  msg(6, "admin", "Seguimiento Andreani: 360003134242400\\nRetiralo en ROSARIO cuando Andreani te avise.", "replacement_dispatch_details:3"),
+  msg(6, "admin", "Seguimiento del envío: 360003134242400\\nRetiralo en ROSARIO cuando la empresa de envíos te avise.", "replacement_dispatch_details:3"),
 ]
 const scenarios = {
   delivered: {
@@ -236,7 +236,7 @@ async function measure(theme: "dark" | "light", scenario: string, width = 1280):
   }
 }
 
-const FORBIDDEN = /forzad|simulaci|override|super ?admin|Registramos la entrega|Seguimiento Andreani|Andreani informó|Resolución del reclamo|Resolución:/i
+const FORBIDDEN = /forzad|simulaci|override|super ?admin|Registramos la entrega|Seguimiento Andreani|Seguimiento del envío|Andreani|Resolución del reclamo|Resolución:/i
 
 test("reemplazo entregado y reclamo resuelto: estado simple, historial plegado y sólo la conversación real", async () => {
   const data = await measure("dark", "delivered")
@@ -247,7 +247,7 @@ test("reemplazo entregado y reclamo resuelto: estado simple, historial plegado y
   assert.deepEqual(data.historySteps, [
     "Reclamo recibido · 10/10/2026",
     "Reclamo aprobado · 12/10/2026",
-    "Devolución lista para llevar a Andreani · 13/10/2026",
+    "Devolución lista para llevar a la sucursal · 13/10/2026",
     "Producto recibido · 14/10/2026",
     "Reemplazo enviado · 15/10/2026",
     "Reemplazo entregado · 17/10/2026",
@@ -263,15 +263,15 @@ test("reemplazo entregado y reclamo resuelto: estado simple, historial plegado y
 test("reemplazo en camino: estado y seguimiento arriba; el número es un dato secundario copiable", async () => {
   const data = await measure("light", "transit")
   assert.equal(data.tone, "progress")
-  assert.match(data.statusText, /^En curso Tu reemplazo está en camino Lo vas a retirar en una sucursal Andreani\. Te avisamos cuando llegue\. Sucursal: ROSARIO \(AV EVA PERON\) · Av\. Eva Perón 6243, Rosario Ver seguimiento Número de envío: 360003134242400 Copiar$/)
-  assert.equal(data.conversationText, data.conversationText.replace(/te enviamos el reemplazo|Seguimiento Andreani/i, ""), "el chat no repite el estado")
+  assert.match(data.statusText, /^En curso Tu reemplazo está en camino Lo vas a retirar en una sucursal\. Te avisamos cuando llegue\. Sucursal: ROSARIO \(AV EVA PERON\) · Av\. Eva Perón 6243, Rosario Ver seguimiento Número de envío: 360003134242400 Copiar$/)
+  assert.equal(data.conversationText, data.conversationText.replace(/te enviamos el reemplazo|Seguimiento del envío/i, ""), "el chat no repite el estado")
   assert.doesNotMatch(data.shellText, FORBIDDEN)
 })
 
-test("llevar el producto a Andreani: acción clara con botones grandes", async () => {
+test("llevar el producto a la sucursal: acción clara con botones grandes", async () => {
   const data = await measure("light", "dropoff", 390)
   assert.equal(data.tone, "action")
-  assert.match(data.statusText, /^Tenés que hacer algo Llevá el producto a Andreani /)
+  assert.match(data.statusText, /^Tenés que hacer algo Llevá el producto a la sucursal /)
   assert.match(data.statusText, /Descargar etiqueta Ver seguimiento/)
   assert.ok(data.buttons.filter((height) => height >= 44).length >= 2, `botones grandes: ${data.buttons.join(",")}`)
 })

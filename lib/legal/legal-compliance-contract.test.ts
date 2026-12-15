@@ -41,7 +41,8 @@ test("arrepentimiento: sin registración, email como acción principal (no exige
   assert.match(page, /<a href=\{BEYONIX_WITHDRAWAL_URL\}>[\s\S]*Solicitar por email/)
   assert.match(page, /No hace falta tener cuenta en BEYONIX/)
   assert.match(page, /24 horas/)
-  assert.match(page, /sucursal Andreani/)
+  assert.match(page, /sucursal habilitada del operador logístico/)
+  assert.doesNotMatch(page, /Andreani/, "la tienda no nombra al transportista")
   assert.match(page, /Disposición 954\/2025/)
 })
 
@@ -53,8 +54,9 @@ test("términos: normativa vigente, sin la resolución derogada como vigente ni 
   assert.doesNotMatch(terms, /cargas de saldo/, "el cliente no puede cargar saldo")
   assert.match(terms, /disposici%C3%B3n-954-2025/)
   assert.match(terms, /Los gastos de devolución\s+corren por cuenta de BEYONIX/)
-  // Restitución sólo por sucursal Andreani: sin retiro ni cambio en domicilio y sin excepciones.
-  assert.match(terms, /entrega del\s+producto por parte del cliente en una sucursal Andreani/)
+  // Restitución sólo por sucursal del operador logístico: sin retiro ni cambio en domicilio y sin excepciones.
+  assert.match(terms, /entrega del\s+producto por parte del cliente en una sucursal habilitada del operador logístico/)
+  assert.doesNotMatch(terms, /Andreani/, "la tienda no nombra al transportista")
   assert.match(terms, /BEYONIX no realiza retiros ni cambios de productos en domicilio/)
   assert.doesNotMatch(terms, /evaluará una\s+alternativa|modalidad habitual|coordinar otra modalidad|casos excepcionales|podrá retirarse/)
   // Llevarlo a la sucursal no traslada el costo logístico que corresponde a BEYONIX.

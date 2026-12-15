@@ -10,6 +10,9 @@ const MIGRATION = "20261021110000_andreani_tracking_history_and_milestones"
 const customer = "40000000-0000-4000-8000-000000000001"
 
 const migration = readFileSync(new URL(`../../supabase/migrations/${MIGRATION}.sql`, import.meta.url), "utf8")
+// Textos al cliente sin la marca del transportista (misma lógica e idempotencia).
+const COPY_MIGRATION = "20261214120100_order_notification_copy_without_carrier"
+const copyMigration = readFileSync(new URL(`../../supabase/migrations/${COPY_MIGRATION}.sql`, import.meta.url), "utf8")
 
 // Esquema mínimo: sólo las columnas que usan la migración y el trigger.
 const SCHEMA = `
@@ -43,6 +46,7 @@ async function setup() {
   const db = new PGlite()
   await db.exec(SCHEMA)
   await db.exec(migration)
+  await db.exec(copyMigration)
   // El trigger existe en producción desde el baseline; la migración sólo reemplaza la función.
   await db.exec(`
     create trigger notify_customer_order_changes_trigger
@@ -78,13 +82,14 @@ test("un aviso por hito (admitido, en camino, en sucursal, entregado), sin dupli
     "order:5:at-branch", "order:5:delivered", "order:5:in-transit", "order:5:shipped",
   ])
   const byKey = new Map(rows.map((row) => [row.source_key, row]))
-  assert.equal(byKey.get("order:5:shipped")?.title, "Andreani recibió tu paquete")
+  assert.equal(byKey.get("order:5:shipped")?.title, "La empresa de envíos recibió tu paquete")
   assert.equal(byKey.get("order:5:in-transit")?.title, "Tu pedido está en camino")
   assert.equal(byKey.get("order:5:at-branch")?.title, "Tu pedido llegó a la sucursal")
   assert.equal(byKey.get("order:5:delivered")?.title, "Tu pedido fue entregado")
   for (const row of rows) {
     assert.match(row.body, /BX-1005/)
     assert.doesNotMatch(`${row.title} ${row.body}`, /Admision|EnvioDespachado|andreani_|en_sucursal/, "sin códigos técnicos")
+    assert.doesNotMatch(`${row.title} ${row.body}`, /Andreani/i, "sin la marca del transportista")
   }
   await db.close()
 })

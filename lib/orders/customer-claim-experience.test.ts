@@ -33,7 +33,7 @@ test("estado: una frase clara por momento del reclamo", () => {
   assert.equal(title({ order_claim_shipments: [leg("devolucion", "en_transito")] }), "Tu producto está en camino a BEYONIX")
   assert.equal(title({ order_claim_shipments: [leg("reemplazo", "pendiente")] }), "Estamos preparando tu reemplazo")
   assert.equal(title({ order_claim_shipments: [leg("reemplazo", "en_transito")] }), "Tu reemplazo está en camino")
-  assert.equal(title({ order_claim_shipments: [leg("reemplazo", "en_sucursal")] }), "Retirá tu reemplazo en Andreani")
+  assert.equal(title({ order_claim_shipments: [leg("reemplazo", "en_sucursal")] }), "Retirá tu reemplazo en la sucursal")
   assert.equal(title({ order_claim_shipments: [leg("reemplazo", "entregada", { closed_at: "x" })] }), "Tu reemplazo fue entregado")
   assert.equal(title({ order_claim_shipments: [leg("cambio", "en_sucursal")] }), "Andá a la sucursal a hacer el cambio")
   assert.equal(title({ order_claim_shipments: [leg("cambio", "en_sucursal", { exchange_outcome: "no_completado" })] }), "El cambio no se completó")
@@ -54,9 +54,9 @@ test("reclamo mixto conserva el seguimiento físico del reemplazo y la devoluci�
     ],
   })
   assert.equal(getCustomerClaimSummary({ ...mixed, order_claim_shipments: [leg("devolucion", "generada")] }).title,
-    "Llevá el producto a Andreani")
+    "Llevá el producto a la sucursal")
   assert.equal(getCustomerClaimSummary({ ...mixed, order_claim_shipments: [leg("reemplazo", "en_sucursal")] }).title,
-    "Retirá tu reemplazo en Andreani")
+    "Retirá tu reemplazo en la sucursal")
 })
 
 test("acción: llevar el producto a Andreani con etiqueta y seguimiento; la sucursal sólo cuando hay que ir a una", () => {
@@ -64,7 +64,7 @@ test("acción: llevar el producto a Andreani con etiqueta y seguimiento; la sucu
     order_claim_shipments: [leg("devolucion", "generada", { andreani_tracking: " 360003134242400 ", branch_name: "Sucursal Once" })],
   }))
   assert.deepEqual([dropoff.tone, dropoff.title, dropoff.returnLabel, dropoff.tracking, dropoff.branch],
-    ["action", "Llevá el producto a Andreani", true, "360003134242400", null])
+    ["action", "Llevá el producto a la sucursal", true, "360003134242400", null])
 
   const pickup = getCustomerClaimSummary(claim({
     order_claim_shipments: [leg("reemplazo", "en_sucursal", { branch_name: "ROSARIO", branch_address: "Av. Eva Perón 6243" })],
@@ -130,7 +130,7 @@ test("historial: hitos cumplidos en orden, sin repetir y sin IDs técnicos", () 
   assert.deepEqual(history.map((step) => step.label), [
     "Reclamo recibido",
     "Reclamo aprobado",
-    "Devolución lista para llevar a Andreani",
+    "Devolución lista para llevar a la sucursal",
     "Producto recibido",
     "Reemplazo enviado",
     "Reemplazo entregado",

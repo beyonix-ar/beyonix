@@ -20,7 +20,7 @@ export const CUSTOMER_ORDER_FIELDS = [
   "credit_note_created_at", "credit_note_amount",
   "paid_at", "tracking_number", "tracking_url", "envio_proveedor", "andreani_estado", "andreani_tracking",
   "andreani_sucursal_nombre", "andreani_sucursal_direccion", "andreani_sucursal_localidad",
-  "andreani_sucursal_provincia", "andreani_sucursal_cp",
+  "andreani_sucursal_provincia", "andreani_sucursal_cp", "shipping_branch",
   "invoice_number", "invoice_point", "invoice_arca_environment", "invoice_cae", "invoice_cae_due",
   "invoice_status", "invoice_created_at",
   "return_status", "return_reason", "return_requested_at", "return_resolved_at",

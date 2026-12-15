@@ -293,6 +293,7 @@ export function buildPricingSelectionKey({
   paymentOption,
   shippingProvider,
   shippingType,
+  shippingService,
   sucursalId,
   storeBenefitId,
   destinationKey,
@@ -301,7 +302,9 @@ export function buildPricingSelectionKey({
   paymentOption: string | null
   shippingProvider: string | null | undefined
   shippingType: string | null | undefined
-  sucursalId: number | null
+  /** Servicio del transportista (Clásico/Expreso); sólo cuenta cuando existe. */
+  shippingService?: string | null
+  sucursalId: number | string | null
   storeBenefitId: string
   destinationKey: string
   items: ReadonlyArray<{
@@ -313,7 +316,7 @@ export function buildPricingSelectionKey({
 }): string {
   return JSON.stringify([
     paymentOption,
-    shippingProvider ?? null,
+    shippingService ? `${shippingProvider ?? ""}:${shippingService}` : shippingProvider ?? null,
     shippingType ?? null,
     sucursalId,
     storeBenefitId,

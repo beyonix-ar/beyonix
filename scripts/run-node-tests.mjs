@@ -83,8 +83,13 @@ const TEST_FILES = [
   "lib/shipping/shipping-pricing.test.ts",
   "lib/shipping/parcel-measures.test.ts",
   "lib/shipping/shipping-quote-settings.test.ts",
+  "lib/shipping/carrier-settings.test.ts",
+  "lib/shipping/carrier-copy-migrations-sql.test.ts",
   "lib/shipping/local-delivery.test.ts",
   "lib/shipping/checkout-shipping-options.test.ts",
+  "lib/shipping/carrier-checkout-options.test.ts",
+  "lib/validation/locality-search.test.ts",
+  "lib/account/order-pickup-branch.test.ts",
   "lib/auth/verify-access-token.test.ts",
   "lib/orders/local-delivery-order.test.ts",
   "lib/admin/logistics.test.ts",
@@ -162,6 +167,10 @@ const TEST_FILES = [
   "lib/andreani/address-parsing.test.ts",
   "lib/andreani/andreani-manual-reconciliation.test.ts",
   "lib/andreani/client.test.ts",
+  "lib/correo-argentino/client.test.ts",
+  "lib/correo-argentino/paqar-client.test.ts",
+  "lib/correo-argentino/checkout-quote.test.ts",
+  "lib/correo-argentino/shipments-sql.test.ts",
   "lib/andreani/checkout-destinations.test.ts",
   "lib/andreani/checkout-quote.test.ts",
   "lib/andreani/parcel-quote.test.ts",
@@ -538,6 +547,7 @@ const SERVER_TSX_TEST_FILES = [
   "lib/security/proxy-csp.test.ts",
   "lib/orders/admin-pending-facts-server.test.ts",
   "lib/orders/local-delivery-status-route.test.ts",
+  "lib/correo-argentino/dispatch-board.test.ts",
   "lib/shipping/local-delivery-label.test.ts",
   "lib/orders/local-delivery-dispatch-routes.test.ts",
   "lib/orders/local-delivery-handover-routes.test.ts",
@@ -573,41 +583,42 @@ if (missing.length > 0) {
   process.exit(1)
 }
 
-const result = spawnSync(
-  process.execPath,
-  ["--conditions=react-server", "--test", "--experimental-strip-types", ...TEST_FILES],
-  { stdio: "inherit" },
-)
-if (result.error) throw result.error
+// Memoria: cada archivo corre en su propio proceso. Por defecto Node usa
+// (núcleos - 1) procesos a la vez, y con PGlite/esbuild por archivo eso agotó
+// la RAM de una PC de desarrollo (npm test terminado por el sistema). Se
+// limita la concurrencia (TEST_CONCURRENCY, 3 por defecto) y se puede correr
+// un solo bloque: `node scripts/run-node-tests.mjs main|tsx|db|db-route|server-tsx`.
+const concurrency = Number.parseInt(process.env.TEST_CONCURRENCY ?? "3", 10)
+if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
+  console.error("TEST_CONCURRENCY debe ser un entero positivo.")
+  process.exit(1)
+}
+const concurrencyFlag = `--test-concurrency=${concurrency}`
 
-const tsxResult = spawnSync(process.execPath, ["--import", "tsx", "--test", ...TSX_TEST_FILES], {
-  stdio: "inherit",
-})
-if (tsxResult.error) throw tsxResult.error
+const GROUPS = [
+  { name: "main", args: ["--conditions=react-server", "--test", concurrencyFlag, "--experimental-strip-types", ...TEST_FILES] },
+  { name: "tsx", args: ["--import", "tsx", "--test", concurrencyFlag, ...TSX_TEST_FILES] },
+  { name: "db", args: ["--test", concurrencyFlag, ...DB_TEST_FILES] },
+  { name: "db-route", args: ["--conditions=react-server", "--import", "tsx", "--test", concurrencyFlag, ...DB_ROUTE_TEST_FILES] },
+  { name: "server-tsx", args: ["--conditions=react-server", "--import", "tsx", "--test", concurrencyFlag, ...SERVER_TSX_TEST_FILES] },
+]
 
-const dbResult = spawnSync(process.execPath, ["--test", ...DB_TEST_FILES], {
-  stdio: "inherit",
-})
-if (dbResult.error) throw dbResult.error
+const requested = process.argv.slice(2)
+const unknown = requested.filter((name) => !GROUPS.some((group) => group.name === name))
+if (unknown.length > 0) {
+  console.error(`Bloques desconocidos: ${unknown.join(", ")}. Disponibles: ${GROUPS.map((group) => group.name).join(", ")}`)
+  process.exit(1)
+}
 
-const dbRouteResult = spawnSync(
-  process.execPath,
-  ["--conditions=react-server", "--import", "tsx", "--test", ...DB_ROUTE_TEST_FILES],
-  { stdio: "inherit" },
-)
-if (dbRouteResult.error) throw dbRouteResult.error
+let exitCode = 0
+for (const group of GROUPS) {
+  if (requested.length > 0 && !requested.includes(group.name)) continue
+  const result = spawnSync(process.execPath, group.args, { stdio: "inherit" })
+  if (result.error) throw result.error
+  if ((result.status ?? 1) !== 0) {
+    console.error(`Bloque "${group.name}" con fallas (código ${result.status ?? "sin código"}).`)
+    exitCode = exitCode || (result.status ?? 1)
+  }
+}
 
-const serverTsxResult = spawnSync(
-  process.execPath,
-  ["--conditions=react-server", "--import", "tsx", "--test", ...SERVER_TSX_TEST_FILES],
-  { stdio: "inherit" },
-)
-if (serverTsxResult.error) throw serverTsxResult.error
-
-process.exit(
-  (result.status ?? 1) ||
-  (tsxResult.status ?? 1) ||
-  (dbResult.status ?? 1) ||
-  (dbRouteResult.status ?? 1) ||
-  (serverTsxResult.status ?? 1),
-)
+process.exit(exitCode)

@@ -24,6 +24,7 @@ import {
   buildCheckoutOrderBase,
   computeCustomerCheckoutFingerprint,
   getCheckoutOrderCustomerValidationError,
+  getCheckoutFingerprintShipping,
   getCheckoutOrderShippingFields,
   insertCheckoutOrderItemsAndValidateInventory,
   isDuplicateCustomerCheckoutAttempt,
@@ -211,11 +212,7 @@ export async function POST(request: Request) {
       computeCustomerCheckoutFingerprint({
         userId: user?.id ?? null,
         items,
-        shipping: {
-          provider: shipping.shipping_provider,
-          type: shipping.shipping_type,
-          sucursalId: shipping.andreani_sucursal_id,
-        },
+        shipping: getCheckoutFingerprintShipping(shipping),
         storeBenefitId: benefitId,
       })
 

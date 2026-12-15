@@ -56,7 +56,7 @@ export const metadata: Metadata = {
 
 export const dynamic = "force-dynamic"
 
-const LAST_UPDATED = "3 de noviembre de 2026"
+const LAST_UPDATED = "14 de diciembre de 2026"
 const PAYMENT_PROOF_MAX_MB = PAYMENT_PROOF_MAX_SIZE / 1024 / 1024
 
 const LEGAL_SECTIONS = [
@@ -547,8 +547,8 @@ export default async function TerminosPage() {
               icon={Truck}
             >
               <p>
-                BEYONIX realiza envíos dentro de la República Argentina mediante Andreani como
-                operador principal. Ante inconvenientes operativos, falta de cobertura o necesidad
+                BEYONIX realiza envíos dentro de la República Argentina mediante operadores
+                logísticos. Ante inconvenientes operativos, falta de cobertura o necesidad
                 logística, BEYONIX podrá utilizar otro operador de envío. En el checkout pueden
                 ofrecerse entrega a domicilio o retiro en sucursal, según cobertura. El costo final
                 se informa antes de confirmar el pago.
@@ -596,9 +596,9 @@ export default async function TerminosPage() {
                   el código de identificación con el que queda registrado el trámite.
                 </p>
                 <p className="mt-2">
-                  BEYONIX genera la etiqueta de envío de Andreani a su cargo e indica cómo embalar el
+                  BEYONIX genera la etiqueta de envío a su cargo e indica cómo embalar el
                   producto. La restitución se realiza mediante la entrega del producto por parte del
-                  cliente en una sucursal Andreani, con sus accesorios y elementos recibidos.
+                  cliente en una sucursal habilitada del operador logístico, con sus accesorios y elementos recibidos.
                   BEYONIX no realiza retiros ni cambios de productos en domicilio. Los gastos de devolución
                   corren por cuenta de BEYONIX. Una vez restituido el producto, se reintegra lo pagado
                   por el medio de pago utilizado o, sólo si el cliente lo acepta expresamente, como saldo
@@ -638,7 +638,7 @@ export default async function TerminosPage() {
                   derecho de arrepentimiento y estarán sujetos al estado del producto, disponibilidad
                   de stock y políticas comerciales de BEYONIX. En estos casos, el costo de envío o
                   reenvío queda a cargo del cliente, salvo que BEYONIX indique lo contrario. El producto
-                  se devuelve en una sucursal Andreani; no se realizan cambios ni retiros en domicilio.
+                  se devuelve en una sucursal habilitada del operador logístico; no se realizan cambios ni retiros en domicilio.
                 </p>
               </div>
             </LegalSection>
@@ -689,7 +689,7 @@ export default async function TerminosPage() {
               </p>
               <p>
                 La modalidad de restitución de productos utilizada por BEYONIX es mediante entrega del
-                producto por parte del cliente en una sucursal Andreani, utilizando la etiqueta o
+                producto por parte del cliente en una sucursal habilitada del operador logístico, utilizando la etiqueta o
                 instrucciones provistas por BEYONIX cuando corresponda. BEYONIX informa por el chat cómo
                 embalarlo. BEYONIX no realiza retiros ni cambios de productos en domicilio.
               </p>
@@ -722,7 +722,7 @@ export default async function TerminosPage() {
               </p>
               <LegalList>
                 <LegalListItem>BEYONIX gestiona la garantía frente al cliente durante el plazo indicado.</LegalListItem>
-                <LegalListItem>Cuando el producto deba trasladarse para cumplir la garantía legal, el transporte y los seguros correspondientes son a cargo de los responsables de la garantía: BEYONIX genera la etiqueta de Andreani y el cliente entrega el producto en una sucursal Andreani. No se realizan retiros a domicilio.</LegalListItem>
+                <LegalListItem>Cuando el producto deba trasladarse para cumplir la garantía legal, el transporte y los seguros correspondientes son a cargo de los responsables de la garantía: BEYONIX genera la etiqueta de envío y el cliente entrega el producto en una sucursal habilitada del operador logístico. No se realizan retiros a domicilio.</LegalListItem>
                 <LegalListItem>El tiempo en que el producto esté fuera de uso por la reparación prolonga el plazo de garantía.</LegalListItem>
                 <LegalListItem>Si la reparación no resulta satisfactoria, el cliente puede optar por las alternativas del artículo 17 de la Ley 24.240: sustitución por un producto de idénticas características, devolución con reintegro del importe pagado o una quita proporcional del precio.</LegalListItem>
               </LegalList>
@@ -745,7 +745,7 @@ export default async function TerminosPage() {
               <LegalList>
                 <LegalListItem>Los pagos con tarjeta se procesan mediante Mercado Pago; BEYONIX no conserva los datos completos de la tarjeta.</LegalListItem>
                 <LegalListItem>Para prevenir automatizaciones y abusos en funciones sensibles, como la recuperación de contraseña o el reenvío de la confirmación de email, BEYONIX puede generar una huella técnica irreversible del origen de la solicitud. Esta huella se utiliza únicamente para limitar abusos y no exhibe la dirección IP en texto legible.</LegalListItem>
-                <LegalListItem>Los datos indispensables pueden comunicarse a proveedores de infraestructura, autenticación, almacenamiento, email, logística, pagos y facturación —incluidos Andreani, Mercado Pago y ARCA— para cumplir la operación.</LegalListItem>
+                <LegalListItem>Los datos indispensables pueden comunicarse a proveedores de infraestructura, autenticación, almacenamiento, email, logística, pagos y facturación —incluidos operadores logísticos, Mercado Pago y ARCA— para cumplir la operación.</LegalListItem>
                 <LegalListItem>El sitio utiliza cookies y almacenamiento local o de sesión para autenticación, carrito, seguridad, preferencias y funcionamiento; en producción utiliza analítica para medir el desempeño del sitio.</LegalListItem>
                 <LegalListItem>La información se conserva durante los plazos operativos, contractuales, fiscales y legales aplicables, y se protege mediante controles de acceso y permisos por rol.</LegalListItem>
               </LegalList>

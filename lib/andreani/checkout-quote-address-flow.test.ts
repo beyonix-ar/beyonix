@@ -141,7 +141,9 @@ test("contrato: el checkout cotiza con el destino real, nunca reconstruido desde
   // La clave estricta (la de la firma) dispara la cotización; la huella UX
   // sigue siendo la del 409.
   assert.match(checkout, /const shippingQuoteCacheKey = buildShippingQuoteCacheKey\(shippingQuoteDestination\)\n/)
-  assert.match(checkout, /\}, \[isDestinationQuotable, shippingQuoteCacheKey\]\)/)
+  // Además del destino, sólo la disponibilidad pública de transportistas (nunca calle/número).
+  assert.match(checkout, /\}, \[isDestinationQuotable, shippingQuoteCacheKey, correoArgentinoCheckoutEnabled, primaryCarrier\]\)/)
+  assert.match(checkout, /getCorreoArgentinoQuoteOptions\(requestPayload\)/)
   assert.match(checkout, /destinationKey: shippingQuotePayload,/)
 })
 

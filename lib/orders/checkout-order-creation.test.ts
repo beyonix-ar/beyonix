@@ -40,6 +40,7 @@ const TEST_ESTIMATE = {
 function verifiedShipping(type: "domicilio" | "sucursal", costReal: number, costCharged: number): NormalizedCheckoutShipping {
   return {
     provider: "andreani",
+    service: null,
     type,
     costReal,
     costCharged,

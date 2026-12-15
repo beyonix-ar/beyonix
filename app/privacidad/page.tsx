@@ -23,7 +23,7 @@ export const metadata: Metadata = {
     "Información sobre el tratamiento, uso, conservación y protección de datos personales en BEYONIX.",
 }
 
-const LAST_UPDATED = "6 de octubre de 2026"
+const LAST_UPDATED = "14 de diciembre de 2026"
 
 const dataGroups = [
   {
@@ -144,7 +144,7 @@ export default function PrivacidadPage() {
               condiciones de seguridad y confidencialidad.
             </p>
             <p>
-              Esto puede incluir servicios de pago (Mercado Pago), envío (Andreani), facturación
+              Esto puede incluir servicios de pago (Mercado Pago), envío (operadores logísticos), facturación
               (ARCA), soporte técnico, hosting, autenticación, almacenamiento, email y analítica,
               siempre en la medida necesaria para brindar el servicio o cumplir obligaciones legales.
               Algunos proveedores de infraestructura pueden alojar la información fuera de la

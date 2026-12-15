@@ -15,6 +15,11 @@ import { Check, ChevronDown, Search, X } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 import { normalizeArgentineLocationKey } from "@/lib/validation/account-fields"
+import {
+  filterGeographicOptions,
+  LOCALITY_SEARCH_HINT,
+  LOCALITY_SEARCH_MIN_CHARS,
+} from "@/lib/validation/locality-search"
 
 export interface GeographicSelectOption {
   value: string
@@ -77,14 +82,11 @@ export function GeographicSelect({
 
   const selectedOption = options.find((option) => option.value === value)
   const normalizedQuery = normalizeArgentineLocationKey(query)
+  // Con búsqueda (localidades) no se lista todo: hacen falta 3 caracteres.
+  const searchTooShort = searchable && normalizedQuery.length < LOCALITY_SEARCH_MIN_CHARS
   const visibleOptions = useMemo(
-    () =>
-      normalizedQuery
-        ? options.filter((option) =>
-            normalizeArgentineLocationKey(option.label).includes(normalizedQuery),
-          )
-        : options,
-    [normalizedQuery, options],
+    () => (searchable ? filterGeographicOptions(options, query) : options),
+    [options, query, searchable],
   )
   const unavailable = disabled || loading || locked
 
@@ -182,7 +184,8 @@ export function GeographicSelect({
   }, [open])
 
   const selectOption = (option: GeographicSelectOption) => {
-    onChange(option.value)
+    // Volver a elegir la opción actual no es un cambio: no limpia campos dependientes (p. ej. el CP).
+    if (option.value !== value) onChange(option.value)
     setOpen(false)
     triggerRef.current?.focus()
   }
@@ -289,9 +292,13 @@ export function GeographicSelect({
             )}
           >
             {errorMessage ||
-              (normalizedQuery
-                ? "No encontramos coincidencias."
-                : emptyLabel)}
+              (options.length === 0
+                ? emptyLabel
+                : searchTooShort
+                  ? LOCALITY_SEARCH_HINT
+                  : normalizedQuery
+                    ? "No encontramos coincidencias."
+                    : emptyLabel)}
           </p>
         ) : (
           visibleOptions.map((option, index) => {

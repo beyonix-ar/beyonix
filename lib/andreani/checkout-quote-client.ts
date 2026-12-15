@@ -58,6 +58,25 @@ export interface CheckoutQuoteRawOption {
   branches?: AndreaniBranchWithDistance[]
 }
 
+/** Sucursal de Correo Argentino tal como la devuelve `/api/correo-argentino/cotizar` (código MiCorreo, sin coordenadas). */
+export interface CorreoArgentinoQuoteRawBranch {
+  id?: string
+  nombre?: string
+  direccion?: string
+  localidad?: string | null
+  codigoPostal?: string | null
+  quoteToken?: string
+}
+
+export interface CorreoArgentinoQuoteRawOption {
+  service?: string
+  type?: string
+  price?: number
+  quoteToken?: string
+  deliveryDays?: { min?: number | null; max?: number | null }
+  branches?: CorreoArgentinoQuoteRawBranch[]
+}
+
 interface MinimalCartItem {
   product: { id: number }
   quantity: number
@@ -107,6 +126,10 @@ const QUOTE_FETCH_TIMEOUT_MS = 20_000
 const localityCache = new Map<string, CacheEntry<CheckoutLocalityOption[]>>()
 const postalCodeCache = new Map<string, CacheEntry<CheckoutPostalCodeResult>>()
 const quoteCache = new Map<string, CacheEntry<CheckoutQuoteRawOption[]>>()
+// Correo Argentino: tarifa con vigencia oficial (`validTo`) más corta; el
+// caché del navegador no la estira más allá del caché del servidor.
+const CORREO_ARGENTINO_QUOTE_CACHE_TTL_MS = 60 * 1000
+const correoArgentinoQuoteCache = new Map<string, CacheEntry<CorreoArgentinoQuoteRawOption[]>>()
 
 function readFresh<T>(
   cache: Map<string, CacheEntry<T>>,
@@ -499,6 +522,54 @@ export function resetCheckoutQuoteClientStateForTests() {
   localityCache.clear()
   postalCodeCache.clear()
   quoteCache.clear()
+  correoArgentinoQuoteCache.clear()
+}
+
+/**
+ * Cotización de Correo Argentino (`/api/correo-argentino/cotizar`). Sólo se
+ * llama cuando la configuración pública indica que el checkout lo ofrece;
+ * comparte request en vuelo y resultado reciente por destino+carrito.
+ */
+export function getCorreoArgentinoQuoteOptions(
+  input: CheckoutQuoteDestinationInput,
+): Promise<CorreoArgentinoQuoteRawOption[]> {
+  return loadWithCache(
+    correoArgentinoQuoteCache,
+    buildShippingQuoteCacheKey(input),
+    CORREO_ARGENTINO_QUOTE_CACHE_TTL_MS,
+    QUOTE_FETCH_TIMEOUT_MS,
+    async (signal) => {
+      let response: Response
+      try {
+        response = await fetch("/api/correo-argentino/cotizar", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            cpDestino: input.cpDestino.trim(),
+            localidad: input.localidad.trim(),
+            provincia: input.provincia.trim(),
+            direccion: input.direccion,
+            items: input.items,
+          }),
+          signal,
+          cache: "no-store",
+        })
+      } catch (error) {
+        throw toCatalogError(error, "No pudimos calcular el envío.")
+      }
+      return parseCatalogResponse(
+        response,
+        (data) => (Array.isArray(data.options) ? (data.options as CorreoArgentinoQuoteRawOption[]) : null),
+        "No pudimos calcular el envío.",
+      )
+    },
+  )
+}
+
+export function peekCorreoArgentinoQuoteOptions(
+  input: CheckoutQuoteDestinationInput,
+): CorreoArgentinoQuoteRawOption[] | null {
+  return peek(correoArgentinoQuoteCache, buildShippingQuoteCacheKey(input))
 }
 
 export async function prefetchCheckoutShippingQuote(input: {

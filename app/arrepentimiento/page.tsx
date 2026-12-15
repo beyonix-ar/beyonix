@@ -32,8 +32,8 @@ const requirements = [
 
 const nextSteps = [
   "Dentro de las 24 horas te enviamos, al mismo correo, el código de identificación del trámite.",
-  "Generamos la etiqueta de Andreani a cargo de BEYONIX y te indicamos cómo embalar el producto.",
-  "Entregás el producto en una sucursal Andreani habilitada (no se realizan retiros a domicilio).",
+  "Generamos la etiqueta de envío a cargo de BEYONIX y te indicamos cómo embalar el producto.",
+  "Entregás el producto en una sucursal habilitada del operador logístico (no se realizan retiros a domicilio).",
   "Al recibirlo, reintegramos lo pagado por el medio de pago utilizado y, si hubo factura, emitimos la nota de crédito.",
 ]
 

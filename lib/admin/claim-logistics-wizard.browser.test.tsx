@@ -408,7 +408,7 @@ test("con efectos reales: Revisar bloqueado mostrando qué pasó, sin método pa
     assert.equal(await page.locator("[data-claim-review]").getAttribute("data-claim-review"), "locked")
     const lock = await page.locator("[data-claim-review-lock]").innerText()
     assert.match(lock, /La decisión no se puede cambiar directamente/)
-    assert.match(lock, /Operación generada: Cambio en sucursal Andreani \(360000000801\)/)
+    assert.match(lock, /Operación generada: Cambio en sucursal \(360000000801\)/)
     assert.match(lock, /Stock reservado para el reemplazo: 1 unidad/)
     assert.equal(await reviewButton(page, /El reclamo no corresponde/).isDisabled(), true)
     assert.equal(await reviewButton(page, /El reclamo es válido/).isDisabled(), true)

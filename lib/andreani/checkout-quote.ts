@@ -577,7 +577,7 @@ export function matchAndreaniCheckoutProvince(
   return match
 }
 
-async function loadCheckoutItems(
+export async function loadCheckoutItems(
   request: AndreaniCheckoutQuoteRequest,
 ): Promise<LoadedCheckoutQuoteItem[]> {
   const admin = createAdminClient()
@@ -725,7 +725,7 @@ function totalProductsWeight(units: PackingUnit[]) {
 function overweightError(productsWeightKg: number) {
   return new AndreaniError(
     "VALIDATION_ERROR",
-    `Un producto del carrito (${productsWeightKg} kg en total) supera, embalado, los ${ANDREANI_B2C_MAX_PACKAGE_WEIGHT_KG} kg que admite un bulto Andreani. Elegí otro medio de envío o escribinos para coordinarlo.`,
+    `Un producto del carrito (${productsWeightKg} kg en total) supera, embalado, los ${ANDREANI_B2C_MAX_PACKAGE_WEIGHT_KG} kg que admite un bulto del servicio de envío. Elegí otro medio de envío o escribinos para coordinarlo.`,
   )
 }
 
@@ -751,7 +751,7 @@ export function estimateAndreaniPackage(units: PackingUnit[], valorDeclarado: nu
   if (estimate.parcels.length > ANDREANI_MAX_CHECKOUT_PACKAGES) {
     throw new AndreaniError(
       "VALIDATION_ERROR",
-      `El carrito necesita ${estimate.parcels.length} bultos y supera el máximo de ${ANDREANI_MAX_CHECKOUT_PACKAGES} por envío Andreani. Escribinos para coordinar el envío.`,
+      `El carrito necesita ${estimate.parcels.length} bultos y supera el máximo de ${ANDREANI_MAX_CHECKOUT_PACKAGES} por envío. Escribinos para coordinar el envío.`,
     )
   }
   if (!(valorDeclarado > 0)) {
@@ -1172,7 +1172,7 @@ export async function resolveVerifiedAndreaniBranch(
   if (!config.sucursalContrato) {
     throw new AndreaniError(
       "VALIDATION_ERROR",
-      "La entrega en sucursal Andreani no está disponible.",
+      "La entrega en sucursal no está disponible.",
     )
   }
 
@@ -1189,7 +1189,7 @@ export async function resolveVerifiedAndreaniBranch(
   ) {
     throw new AndreaniError(
       "VALIDATION_ERROR",
-      "La sucursal Andreani seleccionada no es válida.",
+      "La sucursal seleccionada no es válida.",
     )
   }
 
@@ -1214,7 +1214,7 @@ export async function resolveVerifiedAndreaniBranch(
   if (!branch) {
     throw new AndreaniError(
       "VALIDATION_ERROR",
-      "La sucursal Andreani seleccionada no está disponible para este destino.",
+      "La sucursal seleccionada no está disponible para este destino.",
     )
   }
 

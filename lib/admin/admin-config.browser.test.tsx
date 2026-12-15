@@ -14,6 +14,21 @@ import {
   OBSERVED,
   SETTINGS,
 } from "./admin-config-browser-harness.ts"
+import { buildShippingCarriersOverview, DEFAULT_SHIPPING_CARRIERS_SETTINGS } from "../shipping/carrier-settings.ts"
+
+const SHIPPING_CARRIERS = buildShippingCarriersOverview({
+  settings: DEFAULT_SHIPPING_CARRIERS_SETTINGS,
+  andreaniCommercialEnabled: true,
+  context: { correoArgentinoConfigured: false },
+  integrations: {
+    correo_argentino: [
+      { id: "micorreo", name: "API MiCorreo", environment: "TEST", configured: false, message: "La configuración de Correo Argentino TEST está incompleta (usuario, contraseña y customerId)." },
+      { id: "paqar", name: "PAQ.AR API 2.0", environment: "TEST", configured: false, message: "La configuración de PAQ.AR TEST está incompleta (acuerdo y API-Key)." },
+    ],
+    andreani: [{ id: "andreani", name: "API Andreani", environment: "QA", configured: true, message: "Cotización en QA; detalle en la tarjeta Andreani." }],
+  },
+  localDeliveryEnabled: true,
+})
 
 // Admin → Configuración con el componente REAL (AdminModificaciones, bundle
 // esbuild) en claro y oscuro, desktop y mobile. "Lectura primero, edición
@@ -36,7 +51,7 @@ window.fetch = async (input, init) => {
   }
   if (path === "/api/admin/settings") {
     if (init && init.method === "PATCH") window.__patches.push(JSON.parse(init.body))
-    return Response.json({ settings: ${JSON.stringify(SETTINGS)}, mercadoPagoCosts: costs, shippingQuote: { logisticsMarkupPercent: 3 }, localDelivery: { enabled: true, customerPrice: 2500, internalDeliveryCost: 2500, freeThreshold: 50000, postalCodes: ["2000"], returnReservationDays: 3 } })
+    return Response.json({ settings: ${JSON.stringify(SETTINGS)}, mercadoPagoCosts: costs, shippingQuote: { logisticsMarkupPercent: 3 }, localDelivery: { enabled: true, customerPrice: 2500, internalDeliveryCost: 2500, freeThreshold: 50000, postalCodes: ["2000"], returnReservationDays: 3 }, shippingCarriers: ${JSON.stringify(SHIPPING_CARRIERS)} })
   }
   return Response.json({})
 }
@@ -122,7 +137,7 @@ for (const theme of ["light", "dark"] as const) {
         })),
       )
       assert.deepEqual(groups, [
-        { id: "integraciones", label: "Integraciones", blocks: ["andreani"] },
+        { id: "integraciones", label: "Integraciones", blocks: ["andreani", "shipping-carriers"] },
         { id: "inventario", label: "Inventario", blocks: ["stock"] },
         { id: "comercial", label: "Comercial", blocks: ["shipping", "shipping-quote", "local-delivery", "pricing"] },
         { id: "pagos", label: "Pagos", blocks: ["financing", "customer-credit"] },
@@ -310,6 +325,33 @@ for (const theme of ["light", "dark"] as const) {
 
       assert.deepEqual(await patches(page), [{ shippingQuote: { logisticsMarkupPercent: 5.5 } }])
       for (const name of ["stock", "shipping", "pricing"]) assert.equal(await mode(page, name), "read", name)
+    } finally {
+      await page.close()
+    }
+  })
+
+  test(`${theme}: Transportistas: Andreani principal; Correo Argentino no activable mientras no esté conectado`, async () => {
+    const page = await open(theme, costsOverview("manual", null))
+    try {
+      const block = configBlock(page, "shipping-carriers")
+      assert.equal(await mode(page, "shipping-carriers"), "read")
+      assert.equal(await rowValue(page, "shipping-carriers", "Principal"), "Andreani")
+      assert.equal(await block.locator("[data-carrier='andreani'] [data-carrier-state]").getAttribute("data-carrier-state"), "active")
+      assert.equal(await block.locator("[data-carrier='correo_argentino'] [data-carrier-state]").getAttribute("data-carrier-state"), "unavailable")
+      await block.locator("[data-carrier-unavailable='correo_argentino']").getByText(/Faltan las credenciales oficiales/).waitFor()
+      assert.equal(await block.locator("[data-carrier='beyonix'] [data-carrier-state]").getAttribute("data-carrier-state"), "active")
+      await block.locator("[data-correo-argentino-integration='micorreo']").getByText("TEST · Incompletas").waitFor()
+      await block.locator("[data-correo-argentino-integration='paqar']").getByText("TEST · Incompletas").waitFor()
+      assert.equal(await block.getByRole("button", { name: "Probar conexión MiCorreo" }).isDisabled(), true, "sin credenciales no se prueba")
+      assert.equal(await block.getByRole("button", { name: "Probar conexión PAQ.AR" }).isDisabled(), true, "sin credenciales no se prueba")
+      assert.ok((await block.locator("[data-carrier-pending='correo_argentino'] li").count()) > 0, "pendientes visibles")
+
+      await edit(page, "shipping-carriers")
+      assert.equal(await block.getByRole("button", { name: "Estado de Correo Argentino" }).count(), 0, "no se ofrece activarlo")
+      assert.equal(await saveButton(page, "shipping-carriers").isDisabled(), true)
+      await cancel(page, "shipping-carriers")
+      assert.equal(await mode(page, "shipping-carriers"), "read")
+      assert.deepEqual(await patches(page), [])
     } finally {
       await page.close()
     }

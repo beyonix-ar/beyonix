@@ -87,7 +87,7 @@ test("checkout: sin sucursales en la localidad, se explica claramente y se ofrec
 
   assert.match(
     checkout,
-    /No encontramos sucursales Andreani disponibles en tu localidad\./,
+    /No encontramos sucursales disponibles en tu localidad\./,
   )
   assert.match(checkout, /Volver a envío a domicilio/)
 })
@@ -97,11 +97,12 @@ test("checkout: cambiar a domicilio limpia la sucursal elegida; cambiar de desti
 
   assert.match(
     checkout,
-    /if \(option\.type !== "sucursal"\) \{\s*\n\s*setSelectedSucursalId\(null\)/,
+    /if \(option\.type !== "sucursal" \|\| option\.key !== selectedShippingKey\) \{\s*\n\s*setSelectedSucursalId\(null\)/,
   )
+  // Al recotizar se conserva sólo si sigue en el listado real de alguna opción de sucursal.
   assert.match(
     checkout,
-    /branchOption\?\.branches\?\.some\(\(branch\) => branch\.id === current\)/,
+    /option\.branches\?\.some\(\(branch\) => branch\.id === current\) \|\|\s*\n\s*option\.carrierBranches\?\.some\(\(branch\) => branch\.id === current\)/,
   )
 })
 
@@ -110,8 +111,10 @@ test("checkout: el botón Continuar exige sucursal cargada y seleccionada cuando
 
   assert.match(
     checkout,
-    /selectedShippingType !== "sucursal" \|\| selectedSucursalId !== null/,
+    /selectedShippingType !== "sucursal" \|\|\s*\n\s*\(selectedSucursalId !== null &&/,
   )
+  // ...y que la sucursal pertenezca al listado de la opción elegida.
+  assert.match(checkout, /selectedShippingOption\?\.branches\?\.some\(\(branch\) => branch\.id === selectedSucursalId\)/)
 })
 
 test("checkout-quote: la cotización de sucursal nunca cambia de precio por sucursal individual -- una sola tarifa por contrato", () => {

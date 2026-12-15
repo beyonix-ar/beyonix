@@ -109,7 +109,7 @@ export const CLAIM_RETURN_PACKING_INSTRUCTIONS =
  * que el mensaje del reclamo (20261001170000_claim_return_dropoff_copy.sql).
  */
 export const CLAIM_RETURN_DROPOFF_INSTRUCTIONS =
-  "Cuando tengas el paquete listo, acercalo a una sucursal Andreani habilitada con la etiqueta de devolución. Al escanearla, Andreani identificará automáticamente los datos del envío y su destino."
+  "Cuando tengas el paquete listo, acercalo a una sucursal habilitada del operador logístico con la etiqueta de devolución. Al escanearla, el operador identificará automáticamente los datos del envío y su destino."
 
 export const CLAIM_INCIDENT_LABELS: Record<ClaimIncidentType, string> = {
   producto_distinto: "Producto distinto",
@@ -121,9 +121,9 @@ export const CLAIM_INCIDENT_LABELS: Record<ClaimIncidentType, string> = {
 }
 
 const LEG_TITLES: Record<ClaimShipmentDirection, string> = {
-  cambio: "Cambio en sucursal Andreani",
-  devolucion: "Devolución por sucursal Andreani",
-  reemplazo: "Envío del reemplazo a sucursal Andreani",
+  cambio: "Cambio en sucursal",
+  devolucion: "Devolución por sucursal",
+  reemplazo: "Envío del reemplazo a sucursal",
 }
 
 const CUSTOMER_STATUS_LABELS: Record<ClaimShipmentDirection, Record<ClaimShipmentStatus, string>> = {
@@ -131,7 +131,7 @@ const CUSTOMER_STATUS_LABELS: Record<ClaimShipmentDirection, Record<ClaimShipmen
     pendiente: "Preparando el cambio",
     generada: "Cambio generado",
     en_transito: "Producto nuevo en camino a la sucursal",
-    en_sucursal: "Disponible temporalmente en sucursal Andreani",
+    en_sucursal: "Disponible temporalmente en la sucursal",
     entregada: "Cambio completado",
     cancelada: "Cambio cancelado",
   },
@@ -224,7 +224,7 @@ export function getCustomerClaimShipmentView(source: ClaimShipmentCustomerSource
   if (!source || source.status === "cancelada") return null
   const tracking = text(source.andreani_tracking) || null
   const branch = claimBranchLabel(source)
-  const where = branch ?? "la sucursal Andreani indicada"
+  const where = branch ?? "la sucursal indicada"
   const instructions: string[] = []
   let statusLabel = CUSTOMER_STATUS_LABELS[source.direction][source.status]
   if (source.direction === "cambio") {
@@ -238,9 +238,9 @@ export function getCustomerClaimShipmentView(source: ClaimShipmentCustomerSource
       instructions.push(source.status === "pendiente"
         ? "Estamos preparando el producto nuevo. Te avisamos por este medio cuando esté en camino."
         : source.status === "en_sucursal"
-          ? `Tu producto nuevo está disponible temporalmente en ${where}. Acercate con el producto original completo y embalado y tu DNI: Andreani te entrega el nuevo al recibir el original.`
-          : `Cuando Andreani te avise que el producto nuevo está en ${where}, acercate con el producto original completo y embalado y tu DNI.`)
-      instructions.push("Si no se entrega el producto original, Andreani no entrega el nuevo: queda en la sucursal por un tiempo limitado y después vuelve a BEYONIX.")
+          ? `Tu producto nuevo está disponible temporalmente en ${where}. Acercate con el producto original completo y embalado y tu DNI: en la sucursal te entregan el nuevo al recibir el original.`
+          : `Cuando la empresa de envíos te avise que el producto nuevo está en ${where}, acercate con el producto original completo y embalado y tu DNI.`)
+      instructions.push("Si no se entrega el producto original, no se entrega el nuevo: queda en la sucursal por un tiempo limitado y después vuelve a BEYONIX.")
     }
   } else if (source.direction === "devolucion") {
     if (source.status === "entregada") {
@@ -248,7 +248,7 @@ export function getCustomerClaimShipmentView(source: ClaimShipmentCustomerSource
     } else {
       instructions.push(CLAIM_RETURN_PACKING_INSTRUCTIONS)
       instructions.push(source.status === "pendiente"
-        ? "Estamos generando la devolución con Andreani. Te vamos a avisar por este medio cómo enviarlo."
+        ? "Estamos generando la devolución. Te vamos a avisar por este medio cómo enviarlo."
         : "Descargá e imprimí la etiqueta de devolución y pegala en el paquete cerrado.")
       if (source.status !== "pendiente") instructions.push(CLAIM_RETURN_DROPOFF_INSTRUCTIONS)
     }
@@ -257,10 +257,10 @@ export function getCustomerClaimShipmentView(source: ClaimShipmentCustomerSource
   } else if (source.status === "entregada") {
     instructions.push("Registramos la entrega de tu producto de reemplazo.")
   } else {
-    instructions.push(`Retiralo en ${where} cuando Andreani te avise que está disponible. Llevá tu DNI.`)
+    instructions.push(`Retiralo en ${where} cuando la empresa de envíos te avise que está disponible. Llevá tu DNI.`)
   }
   if (source.incident_open && source.status !== "entregada") {
-    instructions.push("Andreani informó una novedad con el envío. Si necesitás ayuda, escribinos por este medio.")
+    instructions.push("La empresa de envíos informó una novedad con el envío. Si necesitás ayuda, escribinos por este medio.")
   }
   // Sólo la fecha real informada por Andreani; ningún vencimiento calculado.
   const custodyDate = source.status === "en_sucursal" && source.branch_custody_since

@@ -75,7 +75,7 @@ export const CUSTOMER_CLAIM_SYSTEM_KEY_MILESTONES: Readonly<Record<string, Custo
 const HISTORY_LABELS: Record<CustomerClaimMilestone, string> = {
   received: "Reclamo recibido",
   approved: "Reclamo aprobado",
-  return_ready: "Devolución lista para llevar a Andreani",
+  return_ready: "Devolución lista para llevar a la sucursal",
   product_received: "Producto recibido",
   preparing_replacement: "Reemplazo en preparación",
   replacement_sent: "Reemplazo enviado",
@@ -241,10 +241,10 @@ export function getCustomerClaimSummary(claim: CustomerClaimSource): CustomerCla
 
   if (current?.direction === "devolucion") {
     if (current.status === "pendiente") {
-      return summary("progress", "Estamos preparando tu devolución", ["Te avisamos cuando puedas llevar el producto a Andreani."])
+      return summary("progress", "Estamos preparando tu devolución", ["Te avisamos cuando puedas llevar el producto a la sucursal."])
     }
     if (current.status === "generada") {
-      return summary("action", "Llevá el producto a Andreani", [
+      return summary("action", "Llevá el producto a la sucursal", [
         CLAIM_RETURN_PACKING_INSTRUCTIONS,
         "Descargá e imprimí la etiqueta de devolución y pegala en el paquete cerrado.",
         CLAIM_RETURN_DROPOFF_INSTRUCTIONS,
@@ -276,8 +276,8 @@ export function getCustomerClaimSummary(claim: CustomerClaimSource): CustomerCla
       return summary("action", "Andá a la sucursal a hacer el cambio", [
         CLAIM_RETURN_PACKING_INSTRUCTIONS,
         "Llevá el producto original completo y embalado y tu DNI.",
-        "Andreani te da el producto nuevo cuando recibe el original.",
-        "Si no entregás el original, Andreani no entrega el nuevo: queda en la sucursal por un tiempo limitado y después vuelve a BEYONIX.",
+        "En la sucursal te dan el producto nuevo cuando reciben el original.",
+        "Si no entregás el original, no se entrega el nuevo: queda en la sucursal por un tiempo limitado y después vuelve a BEYONIX.",
         ...delay,
       ], { branch, tracking })
     }
@@ -285,7 +285,7 @@ export function getCustomerClaimSummary(claim: CustomerClaimSource): CustomerCla
       return summary("done", "Tu reemplazo fue entregado", ["Cuando el producto original llegue a BEYONIX lo revisamos."])
     }
     return summary("progress", "Tu producto nuevo está en camino", [
-      "Va a una sucursal Andreani. Te avisamos cuando llegue.",
+      "Va a una sucursal de retiro. Te avisamos cuando llegue.",
       "Ese día vas a tener que llevar el producto original.",
       ...delay,
     ], { branch, tracking })
@@ -296,13 +296,13 @@ export function getCustomerClaimSummary(claim: CustomerClaimSource): CustomerCla
       return summary("progress", "Estamos preparando tu reemplazo", ["Te avisamos cuando lo enviemos."])
     }
     if (current.status === "en_sucursal") {
-      return summary("action", "Retirá tu reemplazo en Andreani", ["Llevá tu DNI.", ...delay], { branch, tracking })
+      return summary("action", "Retirá tu reemplazo en la sucursal", ["Llevá tu DNI.", ...delay], { branch, tracking })
     }
     if (current.status === "entregada") {
       return summary("done", "Tu reemplazo fue entregado", ["Te enviamos un producto nuevo."])
     }
     return summary("progress", "Tu reemplazo está en camino", [
-      "Lo vas a retirar en una sucursal Andreani. Te avisamos cuando llegue.",
+      "Lo vas a retirar en una sucursal. Te avisamos cuando llegue.",
       ...delay,
     ], { branch, tracking })
   }

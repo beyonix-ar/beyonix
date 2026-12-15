@@ -1,32 +1,71 @@
 import { LOCAL_DELIVERY_PROVIDER } from "./local-delivery.ts"
 
 /**
- * Identidad de una opción de envío del checkout: proveedor + modalidad.
- * "domicilio" sola no alcanza para distinguir Envío BEYONIX de Andreani a
- * domicilio (ambas son entregas en el domicilio del cliente).
+ * Identidad de una opción de envío del checkout: proveedor + modalidad (+
+ * servicio para Correo Argentino, que ofrece Clásico y Expreso en cada
+ * modalidad). "domicilio" sola no alcanza para distinguir Envío BEYONIX de
+ * un transportista a domicilio.
  */
-export type CheckoutShippingProvider = "andreani" | typeof LOCAL_DELIVERY_PROVIDER
+export type CheckoutCarrierProvider = "andreani" | "correo_argentino"
+export type CheckoutShippingProvider = CheckoutCarrierProvider | typeof LOCAL_DELIVERY_PROVIDER
 export type CheckoutShippingModality = "domicilio" | "sucursal"
-export type CheckoutShippingOptionKey = `${CheckoutShippingProvider}:${CheckoutShippingModality}`
+export type CheckoutShippingServiceKey = "clasico" | "expreso"
+export type CheckoutShippingOptionKey =
+  | `${"andreani" | typeof LOCAL_DELIVERY_PROVIDER}:${CheckoutShippingModality}`
+  | `correo_argentino:${CheckoutShippingServiceKey}:${CheckoutShippingModality}`
 
 export const LOCAL_DELIVERY_OPTION_KEY: CheckoutShippingOptionKey = `${LOCAL_DELIVERY_PROVIDER}:domicilio`
 
 export function getCheckoutShippingOptionKey(
+  provider: "andreani" | typeof LOCAL_DELIVERY_PROVIDER,
+  type: CheckoutShippingModality,
+): CheckoutShippingOptionKey
+export function getCheckoutShippingOptionKey(
+  provider: "correo_argentino",
+  type: CheckoutShippingModality,
+  service: CheckoutShippingServiceKey,
+): CheckoutShippingOptionKey
+export function getCheckoutShippingOptionKey(
   provider: CheckoutShippingProvider,
   type: CheckoutShippingModality,
+  service?: CheckoutShippingServiceKey,
 ): CheckoutShippingOptionKey {
+  if (provider === "correo_argentino") return `correo_argentino:${service ?? "clasico"}:${type}`
   return `${provider}:${type}`
 }
 
-/** Orden fijo: Envío BEYONIX → Andreani domicilio → Andreani sucursal. */
-const OPTION_ORDER: CheckoutShippingOptionKey[] = [
-  LOCAL_DELIVERY_OPTION_KEY,
-  "andreani:domicilio",
-  "andreani:sucursal",
-]
+const MODALITY_ORDER: CheckoutShippingModality[] = ["domicilio", "sucursal"]
+const SERVICE_ORDER: CheckoutShippingServiceKey[] = ["clasico", "expreso"]
 
-export function sortCheckoutShippingOptions<T extends { key: CheckoutShippingOptionKey }>(options: readonly T[]): T[] {
-  return [...options].sort((left, right) => OPTION_ORDER.indexOf(left.key) - OPTION_ORDER.indexOf(right.key))
+function parseOptionKey(key: CheckoutShippingOptionKey) {
+  const parts = key.split(":")
+  const provider = parts[0] as CheckoutShippingProvider
+  const modality = parts[parts.length - 1] as CheckoutShippingModality
+  const service = parts.length === 3 ? (parts[1] as CheckoutShippingServiceKey) : null
+  return { provider, modality, service }
+}
+
+/**
+ * Orden: Envío BEYONIX → transportista principal → el resto; dentro de cada
+ * transportista, domicilio antes que sucursal y Clásico antes que Expreso.
+ * Sin transportista principal indicado, Andreani va primero (comportamiento
+ * histórico).
+ */
+export function sortCheckoutShippingOptions<T extends { key: CheckoutShippingOptionKey }>(
+  options: readonly T[],
+  primaryCarrier: CheckoutCarrierProvider = "andreani",
+): T[] {
+  const providerRank = (provider: CheckoutShippingProvider) =>
+    provider === LOCAL_DELIVERY_PROVIDER ? 0 : provider === primaryCarrier ? 1 : 2
+  const rank = (key: CheckoutShippingOptionKey) => {
+    const { provider, modality, service } = parseOptionKey(key)
+    return [providerRank(provider), provider, MODALITY_ORDER.indexOf(modality), service ? SERVICE_ORDER.indexOf(service) : 0] as const
+  }
+  return [...options].sort((left, right) => {
+    const a = rank(left.key)
+    const b = rank(right.key)
+    return a[0] - b[0] || a[1].localeCompare(b[1]) || a[2] - b[2] || a[3] - b[3]
+  })
 }
 
 /**
@@ -44,12 +83,12 @@ export function sortCheckoutShippingOptions<T extends { key: CheckoutShippingOpt
 export function resolveCheckoutShippingSelection(
   current: CheckoutShippingOptionKey | null,
   options: readonly { key: CheckoutShippingOptionKey }[],
-  { suggest = true }: { suggest?: boolean } = {},
+  { suggest = true, primaryCarrier }: { suggest?: boolean; primaryCarrier?: CheckoutCarrierProvider } = {},
 ): CheckoutShippingOptionKey | null {
   if (current && options.some((option) => option.key === current)) return current
   if (current === LOCAL_DELIVERY_OPTION_KEY) return null
   if (!suggest) return null
-  return sortCheckoutShippingOptions(options)[0]?.key ?? null
+  return sortCheckoutShippingOptions(options, primaryCarrier)[0]?.key ?? null
 }
 
 /**

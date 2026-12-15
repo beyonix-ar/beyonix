@@ -196,18 +196,26 @@ import {
   findCanonicalLocality,
   getLocalitiesForProvince,
   getPostalCodesForLocality,
+  getCorreoArgentinoQuoteOptions,
   getShippingQuoteOptions,
   isQuotableDestination,
   mapCartItemsToQuoteItems,
   peekLocalitiesForProvince,
   peekPostalCodesForLocality,
+  peekCorreoArgentinoQuoteOptions,
   peekShippingQuoteOptions,
   resolvePostalCodeFromCatalog,
   type CheckoutLocalityOption,
   type CheckoutPostalCodeResult,
   type CheckoutQuoteDestinationInput,
   type CheckoutQuoteRawOption,
+  type CorreoArgentinoQuoteRawOption,
 } from "@/lib/andreani/checkout-quote-client"
+import {
+  mapCorreoArgentinoCheckoutOptions,
+  type CarrierCheckoutBranch,
+} from "@/lib/shipping/carrier-checkout-options"
+import { CarrierBranchList } from "@/components/checkout/carrier-branch-list"
 import {
   calculateTransferPaymentTotalAfterCustomerCredit,
 } from "@/lib/payments/transfer"
@@ -240,6 +248,7 @@ import {
   type CheckoutShippingModality,
   type CheckoutShippingOptionKey,
   type CheckoutShippingProvider,
+  type CheckoutShippingServiceKey,
 } from "@/lib/shipping/checkout-shipping-options"
 import { Footer } from "@/components/footer"
 import { useSiteSettings } from "@/hooks/use-site-settings"
@@ -430,13 +439,17 @@ interface ShippingOption {
   type: ShippingType
   label: string
   description?: string
-  /** Andreani: precio logístico cotizado. Envío BEYONIX: importe final al cliente. */
+  /** Transportista: precio logístico cotizado. Envío BEYONIX: importe final al cliente. */
   price: number
   quoteToken: string
   provider: CheckoutShippingProvider
+  /** Servicio del transportista (Correo Argentino: clásico/expreso). Andreani y Envío BEYONIX no tienen. */
+  service?: CheckoutShippingServiceKey
   quoteStatus: "quoted" | "pending"
   /** Sucursales Andreani reales disponibles para el destino cotizado, ordenadas por cercanía cuando se pudo geocodificar el domicilio. Sólo presente en la opción "sucursal". */
   branches?: AndreaniBranchWithDistance[]
+  /** Sucursales de otro transportista (código propio, sin coordenadas). Sólo en "sucursal". */
+  carrierBranches?: CarrierCheckoutBranch[]
 }
 
 interface CheckoutStoreBenefit {
@@ -615,8 +628,9 @@ export default function CheckoutPage() {
   ] = useState<CheckoutShippingOptionKey | null>(null)
   const [shippingOptions, setShippingOptions] =
     useState<ShippingOption[]>([])
+  // Andreani identifica sucursales por número; otros transportistas, por código.
   const [selectedSucursalId, setSelectedSucursalId] =
-    useState<number | null>(null)
+    useState<number | string | null>(null)
   const [currentStep, setCurrentStep] =
     useState<CheckoutStep>(1)
   const checkoutTopRef = useRef<HTMLDivElement>(null)
@@ -974,8 +988,11 @@ export default function CheckoutPage() {
       }
     : null
   localDeliveryAvailableRef.current = localDeliveryOption !== null
+  const correoArgentinoCheckoutEnabled = siteSettings.checkoutCarriers.correoArgentino
+  const primaryCarrier = siteSettings.checkoutCarriers.primaryCarrier
   const visibleShippingOptions = sortCheckoutShippingOptions(
     localDeliveryOption ? [localDeliveryOption, ...shippingOptions] : shippingOptions,
+    primaryCarrier,
   )
   const selectedShippingOption =
     selectedShippingKey
@@ -1542,6 +1559,7 @@ export default function CheckoutPage() {
     paymentOption: selectedPaymentOption,
     shippingProvider: selectedShippingOption?.provider,
     shippingType: selectedShippingOption?.type,
+    shippingService: selectedShippingOption?.service,
     sucursalId: selectedSucursalId,
     storeBenefitId: selectedStoreBenefitId,
     destinationKey: shippingQuotePayload,
@@ -1608,8 +1626,11 @@ export default function CheckoutPage() {
       return
     }
 
-    const applyRawOptions = (rawOptions: CheckoutQuoteRawOption[]) => {
-      const options = rawOptions.flatMap<ShippingOption>((option) => {
+    const applyRawOptions = (
+      rawOptions: CheckoutQuoteRawOption[],
+      correoRawOptions: CorreoArgentinoQuoteRawOption[] = [],
+    ) => {
+      const andreaniOptions = rawOptions.flatMap<ShippingOption>((option) => {
         const price = Number(option.price)
         if (
           (option.type !== "domicilio" && option.type !== "sucursal") ||
@@ -1631,6 +1652,10 @@ export default function CheckoutPage() {
           branches: option.type === "sucursal" ? option.branches : undefined,
         }]
       })
+      const options: ShippingOption[] = [
+        ...andreaniOptions,
+        ...mapCorreoArgentinoCheckoutOptions(correoRawOptions).map((option) => ({ ...option, quoteStatus: "quoted" as const })),
+      ]
       if (!options.length) {
         throw new Error(ANDREANI_DESTINATION_UNAVAILABLE_MESSAGE)
       }
@@ -1640,10 +1665,13 @@ export default function CheckoutPage() {
       // El destino pudo haber cambiado: si la sucursal elegida antes ya no
       // está en la lista real recién cotizada, se descarta -- nunca se
       // arrastra una sucursal de otro destino.
-      const branchOption = options.find((option) => option.type === "sucursal")
       setSelectedSucursalId((current) =>
         current !== null &&
-        branchOption?.branches?.some((branch) => branch.id === current)
+        options.some((option) =>
+          option.type === "sucursal" &&
+          (option.branches?.some((branch) => branch.id === current) ||
+            option.carrierBranches?.some((branch) => branch.id === current)),
+        )
           ? current
           : null,
       )
@@ -1654,6 +1682,7 @@ export default function CheckoutPage() {
       setSelectedShippingKey((current) => {
         const next = resolveCheckoutShippingSelection(current, selectable, {
           suggest: !shippingSuggestionBlockedRef.current,
+          primaryCarrier,
         })
         if (current === LOCAL_DELIVERY_OPTION_KEY && next === null) shippingSuggestionBlockedRef.current = true
         return next
@@ -1693,10 +1722,13 @@ export default function CheckoutPage() {
     // (precargada al abrir el carrito o al hacer click en "Finalizar
     // compra"), se usa de inmediato: sin fetch ni parpadeo de "Calculando…".
     const cachedOptions = peekShippingQuoteOptions(requestPayload)
-    if (cachedOptions) {
+    const cachedCorreoOptions = correoArgentinoCheckoutEnabled
+      ? peekCorreoArgentinoQuoteOptions(requestPayload)
+      : []
+    if (cachedOptions && cachedCorreoOptions) {
       setShippingLoading(false)
       try {
-        applyRawOptions(cachedOptions)
+        applyRawOptions(cachedOptions, cachedCorreoOptions)
       } catch (error) {
         handleQuoteFailure(error)
       }
@@ -1720,22 +1752,35 @@ export default function CheckoutPage() {
       setShippingMessage("Esto está tardando más de lo normal…")
     }, 8_000)
 
-    getShippingQuoteOptions(requestPayload)
-      .then((rawOptions) => {
+    // Un transportista adicional que falla no afecta al resto: sus opciones
+    // simplemente no se muestran.
+    const correoRequest: Promise<CorreoArgentinoQuoteRawOption[]> = correoArgentinoCheckoutEnabled
+      ? getCorreoArgentinoQuoteOptions(requestPayload).catch(() => [])
+      : Promise.resolve([])
+
+    Promise.all([
+      getShippingQuoteOptions(requestPayload).then(
+        (value) => ({ ok: true as const, value }),
+        (error: unknown) => ({ ok: false as const, error }),
+      ),
+      correoRequest,
+    ])
+      .then(([andreani, correoRawOptions]) => {
         if (isStale()) return
-        applyRawOptions(rawOptions)
-      })
-      .catch((error: unknown) => {
-        if (isStale()) return
-        const timedOut =
-          error instanceof CheckoutCatalogError && error.reason === "timeout"
-        handleQuoteFailure(error, timedOut)
+        try {
+          applyRawOptions(andreani.ok ? andreani.value : [], correoRawOptions)
+        } catch (error) {
+          const failure = andreani.ok ? error : andreani.error
+          const timedOut =
+            failure instanceof CheckoutCatalogError && failure.reason === "timeout"
+          handleQuoteFailure(failure, timedOut)
+        }
       })
       .finally(() => {
         clearTimeout(slowNoticeTimer)
         if (!isStale()) setShippingLoading(false)
       })
-  }, [isDestinationQuotable, shippingQuoteCacheKey])
+  }, [isDestinationQuotable, shippingQuoteCacheKey, correoArgentinoCheckoutEnabled, primaryCarrier])
 
   const handleInputChange = (
     e: React.ChangeEvent<HTMLInputElement>
@@ -1871,7 +1916,12 @@ export default function CheckoutPage() {
       selectedShippingOption &&
         (isLocalDeliverySelected || (shippingQuoteCurrent && !shippingLoading)) &&
         isDestinationQuotable &&
-        (selectedShippingType !== "sucursal" || selectedSucursalId !== null),
+        (selectedShippingType !== "sucursal" ||
+          (selectedSucursalId !== null &&
+            Boolean(
+              selectedShippingOption?.carrierBranches?.some((branch) => branch.id === selectedSucursalId) ||
+                selectedShippingOption?.branches?.some((branch) => branch.id === selectedSucursalId),
+            ))),
     )
   // Sólo domicilio en el paso de envío no necesita la altura reservada para
   // el selector de sucursales (listado + mapa) -- el resto de los pasos, y
@@ -2177,9 +2227,10 @@ export default function CheckoutPage() {
               }
             : {
                 provider: selectedShippingOption.provider,
+                service: selectedShippingOption.service,
                 type: selectedShippingOption.type,
                 quoteToken: selectedShippingOption.type === "sucursal"
-                  ? selectedShippingOption.branches?.find((branch) => branch.id === selectedSucursalId)?.quoteToken
+                  ? (selectedShippingOption.carrierBranches ?? selectedShippingOption.branches)?.find((branch) => branch.id === selectedSucursalId)?.quoteToken
                   : selectedShippingOption.quoteToken,
                 sucursalId:
                   selectedShippingOption.type === "sucursal"
@@ -2892,7 +2943,7 @@ export default function CheckoutPage() {
                         className="flex items-center gap-2 text-xs font-semibold text-white/55"
                       >
                         <Loader2 className="size-3.5 animate-spin text-beyonix-sky" />
-                        Consultando tarifa Andreani…
+                        Consultando tarifa de envío…
                       </p>
                     )}
                     {shippingLoading && shippingOptions.length > 0 && (
@@ -2934,10 +2985,10 @@ export default function CheckoutPage() {
                             shippingSuggestionBlockedRef.current = false
                             setSelectedShippingKey(option.key)
                             setShippingSelectionMissing(false)
-                            // Volver a domicilio no debe arrastrar una
-                            // selección de sucursal anterior si el cliente
-                            // vuelve a elegir sucursal más tarde.
-                            if (option.type !== "sucursal") {
+                            // Otra opción (domicilio u otro transportista/servicio)
+                            // no arrastra la sucursal elegida antes: cada opción
+                            // tiene su propio listado y su propio token.
+                            if (option.type !== "sucursal" || option.key !== selectedShippingKey) {
                               setSelectedSucursalId(null)
                             }
                           }}
@@ -2989,11 +3040,32 @@ export default function CheckoutPage() {
                     })}
                   </div>
 
-                  {selectedShippingType === "sucursal" && hasAndreaniQuote && (
+                  {selectedShippingType === "sucursal" && hasAndreaniQuote && selectedShippingOption?.carrierBranches?.length ? (
+                    <div className="space-y-2">
+                      <p className="text-sm font-semibold text-white">
+                        Elegí la sucursal donde vas a retirar tu pedido
+                      </p>
+                      <CarrierBranchList
+                        branches={selectedShippingOption.carrierBranches}
+                        selectedId={typeof selectedSucursalId === "string" ? selectedSucursalId : null}
+                        hasSelectionError={shippingSelectionMissing}
+                        onSelect={(branchId) => {
+                          setSelectedSucursalId(branchId)
+                          setShippingSelectionMissing(false)
+                        }}
+                      />
+                      {typeof selectedSucursalId === "string" && (
+                        <p className="text-xs font-semibold text-beyonix-sky">
+                          Sucursal seleccionada:{" "}
+                          {selectedShippingOption.carrierBranches.find((branch) => branch.id === selectedSucursalId)?.nombre}
+                        </p>
+                      )}
+                    </div>
+                  ) : selectedShippingType === "sucursal" && hasAndreaniQuote && (
                     <div className="space-y-2">
                       <div>
                         <p className="text-sm font-semibold text-white">
-                          Elegí la sucursal Andreani donde vas a retirar tu pedido
+                          Elegí la sucursal donde vas a retirar tu pedido
                         </p>
                         {Boolean(selectedShippingOption?.branches?.length) && (
                           <p className="text-xs text-white/50">
@@ -3004,7 +3076,7 @@ export default function CheckoutPage() {
                       {!selectedShippingOption?.branches?.length ? (
                         <div className="space-y-2 rounded-2xl border border-beyonix-blue-light/16 p-4">
                           <p className="text-xs text-white/55">
-                            No encontramos sucursales Andreani disponibles en tu localidad.
+                            No encontramos sucursales disponibles en tu localidad.
                           </p>
                           <button
                             type="button"
@@ -3020,7 +3092,7 @@ export default function CheckoutPage() {
                       ) : (
                         <BranchMapPicker
                           branches={selectedShippingOption.branches}
-                          selectedId={selectedSucursalId}
+                          selectedId={typeof selectedSucursalId === "number" ? selectedSucursalId : null}
                           hasSelectionError={shippingSelectionMissing}
                           onSelect={(branchId) => {
                             setSelectedSucursalId(branchId)
@@ -3028,7 +3100,7 @@ export default function CheckoutPage() {
                           }}
                         />
                       )}
-                      {selectedSucursalId !== null && (
+                      {typeof selectedSucursalId === "number" && (
                         <p className="text-xs font-semibold text-beyonix-sky">
                           Sucursal seleccionada:{" "}
                           {

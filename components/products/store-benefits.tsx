@@ -2,7 +2,7 @@ import { CreditCard, Headphones, ShieldCheck, Truck } from "lucide-react"
 
 import { DEFAULT_PRODUCT_WARRANTY_MONTHS } from "@/lib/orders/warranty-policy"
 
-// Sólo beneficios que el sistema cumple siempre: envío Andreani a todo el país,
+// Sólo beneficios que el sistema cumple siempre: envío a todo el país,
 // pago por Mercado Pago (las cuotas dependen de lo que confirme Mercado Pago),
 // garantía legal y atención por los canales oficiales.
 const STORE_BENEFITS = [

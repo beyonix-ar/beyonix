@@ -49,6 +49,8 @@ const CHAIN = [
   "20261020120000_claim_replacement_status_override",
   MILESTONE_MIGRATION,
   "20261020140000_claim_notification_copy_and_money_dedup",
+  // Textos al cliente sin la marca del transportista.
+  "20261214120000_claim_customer_copy_without_carrier",
 ]
 
 type Db = PGlite
@@ -142,10 +144,10 @@ test("CASO A/B: cada hito del circuito genera UNA notificación sin leer con CTA
     const updates = rows.filter((row) => row.type === "claim_update")
     assert.deepEqual(updates.map((row) => row.title), [
       "Aprobamos tu reclamo",
-      "Llevá el producto a Andreani",
+      "Llevá el producto a la sucursal",
       "Recibimos tu producto",
       "Tu reemplazo está en camino",
-      "Tu reemplazo te espera en Andreani",
+      "Tu reemplazo te espera en la sucursal",
       "Tu reemplazo fue entregado",
     ], "Andreani 'entregado' + recepción física = un solo 'Recibimos tu producto'")
     assert.ok(updates.every((row) => !row.is_read && row.action_url === "/cuenta/compras/9/ayuda"))
@@ -153,7 +155,7 @@ test("CASO A/B: cada hito del circuito genera UNA notificación sin leer con CTA
     assert.equal(delivered.body, "El reemplazo de tu pedido BX-1009 figura como entregado.")
     assert.equal(delivered.source_key, `claim-milestone:${id}:replacement_delivered:${resend}`)
     assert.equal(rows.filter((row) => row.type === "claim_response").length, 0, "ningún mensaje automático se anuncia como respuesta")
-    assert.doesNotMatch(JSON.stringify(rows), /Andreani informó|forzad|simulaci|QA|override|super ?admin/i)
+    assert.doesNotMatch(JSON.stringify(rows), /Andreani|forzad|simulaci|QA|override|super ?admin/i)
   } finally { await db.close() }
 })
 

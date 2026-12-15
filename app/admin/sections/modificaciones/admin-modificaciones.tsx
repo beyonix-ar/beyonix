@@ -27,6 +27,7 @@ import {
 } from "../../components/admin-controls"
 import { AdminBanners } from "../banners/admin-banners"
 import { AndreaniIntegrationCard } from "./andreani-integration-card"
+import { ShippingCarriersSection } from "./shipping-carriers-section"
 import { ConfigGroup, type ConfigFeedback } from "./config-ui"
 import { FinancingShortcutCard } from "./financing-shortcut-card"
 import {
@@ -45,6 +46,10 @@ import {
   DEFAULT_LOCAL_DELIVERY_SETTINGS,
   type LocalDeliverySettings,
 } from "@/lib/shipping/local-delivery"
+import type {
+  ShippingCarriersOverview,
+  ShippingCarriersSettings,
+} from "@/lib/shipping/carrier-settings"
 
 interface AdminSettings {
   shipping: ShippingBonusSettings
@@ -61,6 +66,8 @@ interface SettingsResponse {
   shippingQuote?: ShippingQuoteSettings
   /** Incluye el costo interno por entrega (sólo Admin). */
   localDelivery?: LocalDeliverySettings
+  /** Transportistas: principal, estado y disponibilidad (sólo Admin). */
+  shippingCarriers?: ShippingCarriersOverview
   error?: string
 }
 
@@ -71,11 +78,12 @@ interface SettingsPatch {
   pricing?: PricingSettings
   shippingQuote?: ShippingQuoteSettings
   localDelivery?: LocalDeliverySettings
+  shippingCarriers?: ShippingCarriersSettings
 }
 
-type SectionId = "stock" | "shipping" | "shippingQuote" | "localDelivery" | "pricing" | "customerCredit"
+type SectionId = "stock" | "shipping" | "shippingQuote" | "localDelivery" | "shippingCarriers" | "pricing" | "customerCredit"
 
-const SECTION_IDS: SectionId[] = ["stock", "shipping", "shippingQuote", "localDelivery", "pricing", "customerCredit"]
+const SECTION_IDS: SectionId[] = ["stock", "shipping", "shippingQuote", "localDelivery", "shippingCarriers", "pricing", "customerCredit"]
 
 const DEFAULT_ADMIN_SETTINGS: AdminSettings = {
   shipping: DEFAULT_SHIPPING_SETTINGS,
@@ -103,6 +111,7 @@ export function AdminModificaciones() {
   const [mercadoPagoCosts, setMercadoPagoCosts] = useState<MercadoPagoCostsOverview | null>(null)
   const [shippingQuote, setShippingQuote] = useState<ShippingQuoteSettings>(DEFAULT_SHIPPING_QUOTE_SETTINGS)
   const [localDelivery, setLocalDelivery] = useState<LocalDeliverySettings>(DEFAULT_LOCAL_DELIVERY_SETTINGS)
+  const [shippingCarriers, setShippingCarriers] = useState<ShippingCarriersOverview | null>(null)
   const [loading, setLoading] = useState(true)
   const [loaded, setLoaded] = useState(false)
   const [loadError, setLoadError] = useState("")
@@ -115,6 +124,7 @@ export function AdminModificaciones() {
     shipping: 0,
     shippingQuote: 0,
     localDelivery: 0,
+    shippingCarriers: 0,
     pricing: 0,
     customerCredit: 0,
   })
@@ -131,6 +141,7 @@ export function AdminModificaciones() {
     if (data.mercadoPagoCosts) setMercadoPagoCosts(data.mercadoPagoCosts)
     if (data.shippingQuote) setShippingQuote(data.shippingQuote)
     if (data.localDelivery) setLocalDelivery(data.localDelivery)
+    if (data.shippingCarriers) setShippingCarriers(data.shippingCarriers)
   }
 
   const loadSettings = async () => {
@@ -251,6 +262,12 @@ export function AdminModificaciones() {
       <div className="grid items-start gap-x-4 gap-y-4 xl:grid-cols-2">
         <ConfigGroup id="integraciones" label="Integraciones">
           <AndreaniIntegrationCard commercialEnabled={loaded ? settings.andreaniCommercial.enabled : null} />
+          <ShippingCarriersSection
+            key={`shipping-carriers-${versions.shippingCarriers}`}
+            overview={loaded ? shippingCarriers : null}
+            {...sectionProps("shippingCarriers")}
+            onSave={(next) => void saveSection("shippingCarriers", { shippingCarriers: next })}
+          />
         </ConfigGroup>
 
         <ConfigGroup id="inventario" label="Inventario">

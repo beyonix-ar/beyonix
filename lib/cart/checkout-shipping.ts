@@ -30,9 +30,30 @@ import {
 
 export type CheckoutShippingType = "sucursal" | "domicilio"
 
+/** Transportistas cuya tarifa se firma en el token de cotización. */
+export const CHECKOUT_CARRIER_PROVIDERS = ["andreani", "correo_argentino"] as const
+export type CheckoutCarrierProvider = (typeof CHECKOUT_CARRIER_PROVIDERS)[number]
+
+/**
+ * Servicio del transportista. Andreani cotiza un único servicio por
+ * modalidad (null); Correo Argentino ofrece Clásico y Expreso.
+ */
+export const CHECKOUT_SHIPPING_SERVICES = ["clasico", "expreso"] as const
+export type CheckoutShippingService = (typeof CHECKOUT_SHIPPING_SERVICES)[number]
+
+export function isCheckoutCarrierProvider(value: unknown): value is CheckoutCarrierProvider {
+  return typeof value === "string" && (CHECKOUT_CARRIER_PROVIDERS as readonly string[]).includes(value)
+}
+
+export function isCheckoutShippingService(value: unknown): value is CheckoutShippingService {
+  return typeof value === "string" && (CHECKOUT_SHIPPING_SERVICES as readonly string[]).includes(value)
+}
+
 export interface CheckoutShippingInput {
   provider?: string | null
   type?: CheckoutShippingType | null
+  /** Servicio elegido (Correo Argentino); debe coincidir con el firmado. */
+  service?: string | null
   quoteToken?: string | null
   /** Se conserva solo por compatibilidad; nunca es una fuente de verdad. */
   costReal?: number | null
@@ -86,6 +107,9 @@ export interface CheckoutShippingPricing {
 }
 
 export interface CheckoutShippingQuoteOption {
+  /** Sin valor: Andreani (contrato original del token). */
+  provider?: CheckoutCarrierProvider
+  service?: CheckoutShippingService | null
   type: CheckoutShippingType
   /** Precio logístico = tarifa + recargo + ajuste comercial. */
   price: number
@@ -110,8 +134,9 @@ interface NormalizedCheckoutShippingBase {
   benefitAmount: number
 }
 
-export interface NormalizedAndreaniCheckoutShipping extends NormalizedCheckoutShippingBase {
-  provider: "andreani"
+export interface NormalizedCarrierCheckoutShipping extends NormalizedCheckoutShippingBase {
+  provider: CheckoutCarrierProvider
+  service: CheckoutShippingService | null
   pricing: CheckoutShippingPricing
   estimate: CheckoutShippingEstimate
 }
@@ -124,12 +149,13 @@ export interface NormalizedAndreaniCheckoutShipping extends NormalizedCheckoutSh
 export interface NormalizedLocalCheckoutShipping extends NormalizedCheckoutShippingBase {
   provider: typeof LOCAL_DELIVERY_PROVIDER
   type: "domicilio"
+  service: null
   pricing: null
   estimate: null
 }
 
 export type NormalizedCheckoutShipping =
-  | NormalizedAndreaniCheckoutShipping
+  | NormalizedCarrierCheckoutShipping
   | NormalizedLocalCheckoutShipping
 
 interface CanonicalCheckoutShippingQuoteBinding {
@@ -148,7 +174,9 @@ interface CanonicalCheckoutShippingQuoteBinding {
 
 interface CheckoutShippingQuoteClaims {
   version: 3
-  provider: "andreani"
+  provider: CheckoutCarrierProvider
+  /** Ausente en los tokens Andreani (contrato v3 original). */
+  service?: CheckoutShippingService | null
   type: CheckoutShippingType
   /** Precio logístico. */
   costCents: number
@@ -271,6 +299,24 @@ function canonicalizeEstimate(estimate: CheckoutShippingEstimate): CheckoutShipp
   }
 }
 
+/**
+ * Sucursal ligada a la cotización: id numérico (Andreani) o código de
+ * sucursal alfanumérico (Correo Argentino, p. ej. "B0107"). Cuál corresponde
+ * lo decide el transportista firmado y la verificación server-side de la
+ * sucursal al crear la orden.
+ */
+function canonicalizeBranchId(value: string | number | null | undefined): string | null {
+  if (value == null) return null
+  const text = String(value).trim().toUpperCase()
+  if (/^\d+$/.test(text)) {
+    const branchId = Number(text)
+    if (!Number.isSafeInteger(branchId) || branchId <= 0) invalidQuote()
+    return String(branchId)
+  }
+  if (!/^[A-Z][A-Z0-9]{1,15}$/.test(text)) invalidQuote()
+  return text
+}
+
 function canonicalizeQuoteBinding(
   binding: CheckoutShippingQuoteBinding,
 ): CanonicalCheckoutShippingQuoteBinding {
@@ -278,9 +324,8 @@ function canonicalizeQuoteBinding(
   const localidad = normalizeArgentineLocationKey(binding.localidad ?? "")
   const provincia = normalizeArgentineProvinceKey(binding.provincia ?? "")
   const direccion = normalizeCheckoutQuoteBindingAddress(binding.direccion)
-  const branchId = binding.sucursalId == null ? null : Number(binding.sucursalId)
-  if (direccion.length > 500 || (branchId !== null && (!Number.isSafeInteger(branchId) || branchId <= 0))) invalidQuote()
-  const sucursalId = branchId === null ? null : String(branchId)
+  if (direccion.length > 500) invalidQuote()
+  const sucursalId = canonicalizeBranchId(binding.sucursalId)
 
   if (
     !/^\d{4}$/.test(cpDestino) ||
@@ -387,6 +432,10 @@ export function createCheckoutShippingQuoteToken(
     invalidQuote()
   }
   if (option.type === "sucursal" && binding.sucursalId == null) invalidQuote()
+  const provider = option.provider ?? "andreani"
+  if (!isCheckoutCarrierProvider(provider)) invalidQuote()
+  const service = option.service ?? null
+  if (provider === "andreani" ? service !== null : !isCheckoutShippingService(service)) invalidQuote()
 
   const now = options.now ?? Date.now()
   const ttlMs = options.ttlMs ?? CHECKOUT_SHIPPING_QUOTE_TTL_MS
@@ -403,7 +452,8 @@ export function createCheckoutShippingQuoteToken(
 
   const claims: CheckoutShippingQuoteClaims = {
     version: CHECKOUT_SHIPPING_QUOTE_VERSION,
-    provider: "andreani",
+    provider,
+    ...(service ? { service } : {}),
     type: option.type,
     costCents: toMoneyCents(option.price),
     costChargedCents: toMoneyCentsAllowingZero(option.costCharged),
@@ -445,11 +495,15 @@ function verifyCheckoutShippingQuote(
 
   const now = options.now ?? Date.now()
   const canonicalBinding = canonicalizeQuoteBinding(binding)
+  const claimedService = claims.service ?? null
   if (
     claims.version !== CHECKOUT_SHIPPING_QUOTE_VERSION ||
-    claims.provider !== "andreani" ||
+    !isCheckoutCarrierProvider(claims.provider) ||
+    (claims.provider === "andreani" ? claimedService !== null : !isCheckoutShippingService(claimedService)) ||
     (claims.type !== "domicilio" && claims.type !== "sucursal") ||
-    shipping?.provider && shipping.provider !== claims.provider ||
+    // Sin proveedor explícito sólo se acepta Andreani (clientes previos).
+    (shipping?.provider ? shipping.provider !== claims.provider : claims.provider !== "andreani") ||
+    (shipping?.service ?? null) !== claimedService ||
     shipping?.type !== claims.type ||
     !Number.isSafeInteger(claims.expiresAt) ||
     claims.expiresAt <= now ||
@@ -473,6 +527,7 @@ function verifyCheckoutShippingQuote(
 
   return {
     provider: claims.provider,
+    service: claimedService,
     type: claims.type,
     costReal: fromCents(claims.costCents),
     costChargedAtQuote: fromCents(claims.costChargedCents),
@@ -499,7 +554,7 @@ export function normalizeCheckoutShipping(
     now?: number
     secret?: string
   },
-): NormalizedAndreaniCheckoutShipping {
+): NormalizedCarrierCheckoutShipping {
   const verifiedQuote = verifyCheckoutShippingQuote(shipping, binding, options)
   const costReal = verifiedQuote.costReal
 
@@ -536,6 +591,7 @@ export function normalizeCheckoutShipping(
 
   return {
     provider: verifiedQuote.provider,
+    service: verifiedQuote.service,
     type: verifiedQuote.type,
     costReal,
     costCharged,
@@ -578,6 +634,7 @@ export function normalizeLocalDeliveryShipping(
   return {
     provider: LOCAL_DELIVERY_PROVIDER,
     type: "domicilio",
+    service: null,
     costReal,
     costCharged: quote.costCharged,
     freeShippingApplied: quote.freeShipping,

@@ -21,6 +21,7 @@ import { DeliveredBatchPanel } from "./delivered-batch-panel"
 import { dispatchRequest } from "./dispatch-request"
 import { GeneralBundlePanel } from "./general-bundle-panel"
 import { LocalDeliveryPanel } from "./local-delivery-panel"
+import { CorreoArgentinoDispatchPanel } from "./correo-argentino-panel"
 import { OrderPreparationPanel } from "./order-preparation-panel"
 
 type Board = { rows: DispatchRecord[]; total: number; page: number; holds: DispatchHold[]; users: DispatchUser[] }
@@ -313,6 +314,9 @@ export function AdminDispatches({ initialBatchId, initialOrderId, initialResolve
 
     {/* Entregas locales: circuito de Envío BEYONIX; con TRANSPORTISTA = Andreani no corresponde. */}
     {listView && filters.carrier !== "andreani" && <LocalDeliveryPanel refreshSignal={board} />}
+
+    {/* Correo Argentino (MiCorreo): circuito propio; sólo sin filtro de transportista y si hay pedidos. */}
+    {listView && !filters.carrier && <CorreoArgentinoDispatchPanel refreshSignal={board} />}
 
     </div>
   </div>

@@ -9,7 +9,7 @@ import {
 const benefits = [
   {
     icon: Truck,
-    title: "Envíos por Andreani",
+    title: "Envíos a todo el país",
     description:
       "Seguimiento online y tiempos de entrega según la región de destino.",
   },

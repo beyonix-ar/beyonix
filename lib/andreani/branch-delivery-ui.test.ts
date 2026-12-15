@@ -55,15 +55,22 @@ test("cliente (detalle): la entrega en sucursal muestra sucursal/dirección real
 
   // Envío BEYONIX nunca muestra una sucursal Andreani residual.
   assert.match(client, /order\.shipping_type === "sucursal" && !localDelivery && \(/)
-  assert.match(client, /Entrega: Sucursal Andreani/)
-  assert.match(client, /order\.andreani_sucursal_nombre/)
-  assert.match(client, /order\.andreani_sucursal_direccion/)
-  assert.match(client, /order\.andreani_sucursal_localidad/)
-  assert.match(client, /order\.andreani_sucursal_provincia/)
-  assert.match(client, /order\.andreani_sucursal_cp/)
+  assert.match(client, /Entrega en sucursal/)
+  assert.doesNotMatch(client, />[^<{]*Andreani[^<{]*</, "la cuenta del cliente no nombra al transportista")
+  // La sucursal sale del transportista persistido (getOrderPickupBranch): Andreani e históricos
+  // con andreani_sucursal_*, Correo Argentino con shipping_branch.
+  const utils = source("lib/account/account-utils.ts")
+  assert.match(client, /getOrderPickupBranch\(order\)/)
+  assert.match(utils, /order\.andreani_sucursal_nombre/)
+  assert.match(utils, /order\.andreani_sucursal_direccion/)
+  assert.match(utils, /order\.andreani_sucursal_localidad/)
+  assert.match(utils, /order\.andreani_sucursal_provincia/)
+  assert.match(utils, /order\.andreani_sucursal_cp/)
+  assert.match(utils, /order\.shipping_branch/)
   assert.doesNotMatch(client, /andreani_sucursal_id/)
+  assert.doesNotMatch(utils, /andreani_sucursal_id/)
   // Pedidos históricos sin sucursal persistida quedan marcados, no inventados.
-  assert.match(client, /Falta seleccionar\/persistir la sucursal Andreani/)
+  assert.match(client, /Falta seleccionar\/persistir la sucursal de este/)
 })
 
 test("el detalle del cliente (/api/orders/[id]) expone los campos de sucursal necesarios para mostrar, pero no el idgla ni el contrato", () => {

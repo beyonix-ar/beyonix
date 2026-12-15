@@ -162,7 +162,7 @@ export default async function ContactoPage() {
             </p>
 
             <p className="beyonix-modal-body mt-4 max-w-3xl text-base leading-8 text-white/76">
-              Realizamos envíos a todo el país a través de Andreani,
+              Realizamos envíos a todo el país a través de operadores logísticos,
               permitiéndote recibir tu compra de forma segura y confiable estés
               donde estés.
             </p>

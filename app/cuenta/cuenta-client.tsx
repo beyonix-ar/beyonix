@@ -67,6 +67,7 @@ import {
   isInvoiceAvailable,
   isInvoiceAwaitingRetry,
   isInvoiceGenerating,
+  getOrderPickupBranch,
 } from "@/lib/account/account-utils"
 import { resolveOrderTrackingLink } from "@/lib/andreani/public-tracking"
 import { isLocalDeliveryOrder } from "@/lib/shipping/local-delivery"
@@ -735,6 +736,7 @@ export function CompraDetalleClient({ orderId }: { orderId: number }) {
   const isCancelled = (order.estado ?? "").toLowerCase() === "cancelado"
   const orderDelivered = isOrderDetailDelivered(order)
   const localDelivery = isLocalDeliveryOrder(order)
+  const pickupBranch = getOrderPickupBranch(order)
   // Envío BEYONIX: intento fallido, regreso o devuelto (mientras sigue "en_camino").
   const localDeliveryNotice = localDelivery && !isCancelled && order.estado === "en_camino"
     ? getCustomerLocalDeliveryNotice(order.local_delivery_outcome, serverNow ? Date.parse(serverNow) : undefined)
@@ -1158,16 +1160,16 @@ export function CompraDetalleClient({ orderId }: { orderId: number }) {
             {order.shipping_type === "sucursal" && !localDelivery && (
               <section className="customer-order-branch-delivery rounded-2xl border border-[var(--account-border-subtle)] bg-[var(--account-surface-raised)] p-3.5 sm:p-4">
                 <h2 className="text-sm font-bold text-[var(--account-text-primary)]">
-                  Entrega: Sucursal Andreani
+                  Entrega en sucursal
                 </h2>
-                {order.andreani_sucursal_nombre ? (
-                  <dl className="mt-3 space-y-2.5 text-xs">
+                {pickupBranch ? (
+                  <dl className="mt-3 space-y-2.5 text-xs" data-order-pickup-branch="">
                     <div>
                       <dt className="text-9px font-semibold uppercase tracking-widest text-[var(--account-text-muted)]">
                         Sucursal
                       </dt>
                       <dd className="mt-0.5 text-sm font-semibold text-[var(--account-text-primary)]">
-                        {order.andreani_sucursal_nombre}
+                        {pickupBranch.name}
                       </dd>
                     </div>
                     <div>
@@ -1175,22 +1177,13 @@ export function CompraDetalleClient({ orderId }: { orderId: number }) {
                         Dirección
                       </dt>
                       <dd className="mt-0.5 text-sm font-medium text-[var(--account-text-secondary)]">
-                        {[
-                          order.andreani_sucursal_direccion,
-                          order.andreani_sucursal_localidad,
-                          order.andreani_sucursal_provincia,
-                        ]
-                          .filter(Boolean)
-                          .join(", ")}
-                        {order.andreani_sucursal_cp
-                          ? ` (CP ${order.andreani_sucursal_cp})`
-                          : ""}
+                        {pickupBranch.address}
                       </dd>
                     </div>
                   </dl>
                 ) : (
                   <p className="mt-2 text-xs font-medium text-[var(--account-warning-text)]">
-                    Falta seleccionar/persistir la sucursal Andreani de este
+                    Falta seleccionar/persistir la sucursal de este
                     pedido. Escribinos si necesitás confirmar el punto de
                     retiro.
                   </p>

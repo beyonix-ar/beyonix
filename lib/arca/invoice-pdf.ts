@@ -184,9 +184,8 @@ function formatCents(value: number) {
 function getShippingLabel(order: InvoicePdfOrder) {
   if (order.shipping_type === "sucursal") return "Retiro en sucursal"
   if (order.shipping_type === "domicilio") return "Envío a domicilio"
-
-  const provider = order.shipping_provider || order.envio_proveedor
-  return provider ? `Envío ${provider}` : "Envío"
+  // El comprobante del cliente nunca nombra al transportista.
+  return "Envío"
 }
 
 function getShippingCents(order: InvoicePdfOrder) {

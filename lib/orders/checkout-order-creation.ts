@@ -18,10 +18,15 @@ import {
   type ConditionedCheckoutRow,
 } from "./conditioned-checkout.ts"
 import {
+  CheckoutShippingQuoteError,
   normalizeCheckoutShipping,
   normalizeLocalDeliveryShipping,
   type NormalizedCheckoutShipping,
 } from "../cart/checkout-shipping.ts"
+import {
+  assertCorreoArgentinoEnabled,
+  resolveVerifiedCorreoArgentinoBranch,
+} from "../correo-argentino/checkout-quote.ts"
 import {
   isLocalDeliveryProvider,
   type LocalDeliverySettings,
@@ -135,11 +140,31 @@ export interface CheckoutOrderCustomerInput {
 export interface CheckoutOrderShippingInput {
   provider?: string
   type?: "sucursal" | "domicilio"
+  /** Servicio elegido (Correo Argentino: clasico o expreso); debe coincidir con el firmado. */
+  service?: string | null
   quoteToken?: string
   /** Envío BEYONIX: importe que vio el cliente (sólo para detectar cambios, ver normalizeLocalDeliveryShipping). */
   expectedCostCharged?: number | null
-  /** idgla de la sucursal Andreani elegida por el cliente. Sólo relevante cuando type === "sucursal"; se reverifica server-side, nunca se persiste tal cual. */
+  /** Sucursal elegida (idgla Andreani o código Correo Argentino). Sólo relevante cuando type === "sucursal"; se reverifica server-side, nunca se persiste tal cual. */
   sucursalId?: string | number
+}
+
+/** Sucursal Correo Argentino reverificada en MiCorreo al crear la orden. */
+export interface VerifiedCorreoArgentinoBranch {
+  carrier: "correo_argentino"
+  /** Mismo valor que `code`: identifica la sucursal en las huellas de compra. */
+  id: string
+  code: string
+  name: string
+  address: string
+  locality: string | null
+  postalCode: string | null
+}
+
+export type VerifiedCheckoutShippingBranch = VerifiedAndreaniBranch | VerifiedCorreoArgentinoBranch
+
+function isCorreoArgentinoBranch(branch: VerifiedCheckoutShippingBranch | null): branch is VerifiedCorreoArgentinoBranch {
+  return branch !== null && "carrier" in branch && branch.carrier === "correo_argentino"
 }
 
 export interface CheckoutOrderRequestPayload {
@@ -723,7 +748,11 @@ export async function resolveCheckoutOrderShippingBranch(
   shipping: CheckoutOrderShippingInput | undefined,
   customer: CheckoutOrderCustomerInput | undefined,
   dependencies?: Parameters<typeof resolveVerifiedAndreaniBranch>[2],
-): Promise<VerifiedAndreaniBranch | null> {
+  correoDependencies?: Parameters<typeof resolveVerifiedCorreoArgentinoBranch>[2] & Parameters<typeof assertCorreoArgentinoEnabled>[0],
+): Promise<VerifiedCheckoutShippingBranch | null> {
+  if (shipping?.provider === "correo_argentino") {
+    return resolveCorreoArgentinoOrderBranch(shipping, customer, correoDependencies)
+  }
   if (shipping?.type !== "sucursal") return null
 
   const sucursalId = shipping.sucursalId
@@ -734,7 +763,7 @@ export async function resolveCheckoutOrderShippingBranch(
   ) {
     throw new AndreaniError(
       "VALIDATION_ERROR",
-      "Elegí una sucursal Andreani para continuar con el retiro en sucursal.",
+      "Elegí una sucursal para continuar con el retiro en sucursal.",
     )
   }
 
@@ -749,11 +778,52 @@ export async function resolveCheckoutOrderShippingBranch(
   )
 }
 
+/**
+ * Correo Argentino al crear la orden: el transportista tiene que seguir
+ * habilitado en el servidor y, en sucursal, la sucursal tiene que existir en
+ * MiCorreo con entrega al cliente para el destino. Cualquier cambio exige
+ * volver a cotizar (409), nunca se persiste el dato del navegador.
+ */
+async function resolveCorreoArgentinoOrderBranch(
+  shipping: CheckoutOrderShippingInput,
+  customer: CheckoutOrderCustomerInput | undefined,
+  dependencies: Parameters<typeof resolveVerifiedCorreoArgentinoBranch>[2] & Parameters<typeof assertCorreoArgentinoEnabled>[0] = {},
+): Promise<VerifiedCorreoArgentinoBranch | null> {
+  try {
+    await assertCorreoArgentinoEnabled(dependencies, dependencies.env ?? process.env)
+    if (shipping.type !== "sucursal") return null
+    const code = shipping.sucursalId == null ? "" : String(shipping.sucursalId)
+    const branch = await resolveVerifiedCorreoArgentinoBranch(
+      { cpDestino: customer?.cpDestino ?? "", localidad: customer?.localidad ?? "", provincia: customer?.provincia ?? "" },
+      code,
+      dependencies,
+    )
+    return { carrier: "correo_argentino", id: branch.code, ...branch }
+  } catch {
+    throw new CheckoutShippingQuoteError("El envío elegido ya no está disponible. Volvé a cotizar antes de continuar.")
+  }
+}
+
 export function getCheckoutOrderShippingFields(
   shipping: NormalizedCheckoutShipping,
-  branch: VerifiedAndreaniBranch | null = null,
+  branch: VerifiedCheckoutShippingBranch | null = null,
 ) {
+  const correoBranch = isCorreoArgentinoBranch(branch) ? branch : null
+  const andreaniBranch = isCorreoArgentinoBranch(branch) ? null : branch
+  if (shipping.provider === "correo_argentino" && (shipping.type === "sucursal") !== (correoBranch !== null)) {
+    throw new CheckoutShippingQuoteError("El envío elegido ya no está disponible. Volvé a cotizar antes de continuar.")
+  }
   return {
+    // Sólo Correo Argentino escribe servicio y sucursal propia: las órdenes de
+    // Andreani y Envío BEYONIX no cambian su forma (ordenes_shipping_carrier_service_check).
+    ...(shipping.provider === "correo_argentino"
+      ? {
+          shipping_service: shipping.service,
+          shipping_branch: correoBranch
+            ? { code: correoBranch.code, name: correoBranch.name, address: correoBranch.address, locality: correoBranch.locality, postalCode: correoBranch.postalCode }
+            : null,
+        }
+      : {}),
     shipping_provider: shipping.provider,
     shipping_type: shipping.type,
     shipping_cost_real: shipping.costReal,
@@ -769,20 +839,39 @@ export function getCheckoutOrderShippingFields(
     shipping_rounding_amount: shipping.pricing?.roundingAmount ?? null,
     shipping_benefit_amount: shipping.pricing ? shipping.benefitAmount : null,
     shipping_estimate: shipping.estimate,
-    andreani_sucursal_id: branch?.id ?? null,
-    andreani_sucursal_codigo: branch?.codigo ?? null,
-    andreani_sucursal_nombre: branch?.nombre ?? null,
-    andreani_sucursal_direccion: branch?.direccion ?? null,
-    andreani_sucursal_localidad: branch?.localidad ?? null,
-    andreani_sucursal_provincia: branch?.provincia ?? null,
-    andreani_sucursal_cp: branch?.codigoPostal ?? null,
+    andreani_sucursal_id: andreaniBranch?.id ?? null,
+    andreani_sucursal_codigo: andreaniBranch?.codigo ?? null,
+    andreani_sucursal_nombre: andreaniBranch?.nombre ?? null,
+    andreani_sucursal_direccion: andreaniBranch?.direccion ?? null,
+    andreani_sucursal_localidad: andreaniBranch?.localidad ?? null,
+    andreani_sucursal_provincia: andreaniBranch?.provincia ?? null,
+    andreani_sucursal_cp: andreaniBranch?.codigoPostal ?? null,
   }
+}
+
+/**
+ * Envío de la huella anti-duplicados. Andreani y Envío BEYONIX conservan
+ * exactamente su forma anterior (las órdenes pendientes siguen coincidiendo);
+ * Correo Argentino suma servicio y código de sucursal.
+ */
+export function getCheckoutFingerprintShipping(shipping: ReturnType<typeof getCheckoutOrderShippingFields>): CustomerCheckoutFingerprintShipping {
+  if (shipping.shipping_provider === "correo_argentino") {
+    return {
+      provider: shipping.shipping_provider,
+      type: shipping.shipping_type,
+      sucursalId: shipping.shipping_branch?.code ?? null,
+      service: shipping.shipping_service ?? null,
+    }
+  }
+  return { provider: shipping.shipping_provider, type: shipping.shipping_type, sucursalId: shipping.andreani_sucursal_id }
 }
 
 export interface CustomerCheckoutFingerprintShipping {
   provider: string
   type: string
   sucursalId?: string | number | null
+  /** Sólo Correo Argentino (Clásico/Expreso). */
+  service?: string | null
 }
 
 export interface CustomerCheckoutFingerprintInput {
@@ -843,6 +932,7 @@ export function computeCustomerCheckoutFingerprint({
           provider: shipping.provider,
           type: shipping.type,
           sucursalId: shipping.sucursalId ? String(shipping.sucursalId) : null,
+          ...(shipping.service ? { service: shipping.service } : {}),
         },
         storeBenefitId: storeBenefitId || null,
       }),

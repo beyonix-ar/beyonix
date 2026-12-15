@@ -650,7 +650,7 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
                   Dirección de entrega
                 </p>
                 <p className="mt-1 text-xs leading-5 text-[var(--account-text-muted)]">
-                  Datos para preparar futuros envíos a domicilio con Andreani.
+                  Datos para preparar futuros envíos a domicilio.
                 </p>
               </div>
             </div>

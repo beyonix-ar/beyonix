@@ -54,7 +54,7 @@ test("C/H. QR final (BX-1012/BX-1013) → Despachado; el cliente ya no ve Prepar
   assert.deepEqual(steps.slice(2).map((step) => [step.label, step.tone]), [
     ["Preparando pedido", "done"], ["Listo para despachar", "done"], ["Despachado", "current"], ["En camino", "pending"], ["Entregado", "pending"],
   ])
-  assert.equal(getCustomerShippingMilestone(order, true)?.detail, "Andreani recibió tu paquete.")
+  assert.equal(getCustomerShippingMilestone(order, true)?.detail, "La empresa de envíos recibió tu paquete.")
 })
 
 test("D. movimiento real de Andreani → En camino", () => {

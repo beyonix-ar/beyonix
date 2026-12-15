@@ -53,13 +53,14 @@ test("cliente, CAMBIO: sucursal, qué preparar y qué pasa si no entrega el orig
   assert.equal(generated?.branchLabel, "Sucursal Once · Av. Pueyrredón 100")
   assert.equal(generated?.instructions[0], CLAIM_RETURN_PACKING_INSTRUCTIONS)
   assert.match(generated?.instructions[1] ?? "", /Sucursal Once/)
-  assert.match(generated?.instructions.join(" ") ?? "", /Si no se entrega el producto original, Andreani no entrega el nuevo/)
+  assert.match(generated?.instructions.join(" ") ?? "", /Si no se entrega el producto original, no se entrega el nuevo/)
+  assert.doesNotMatch(JSON.stringify(generated), /Andreani/, "el cliente no ve el nombre del transportista")
   assert.equal(generated?.label, false, "el cambio nunca ofrece etiqueta al cliente")
   assert.doesNotMatch(JSON.stringify(generated), /4500|HTTP 500|4000421|contrato|\bPROD\b|\bQA\b|domicilio|\b4567\b/i)
 
   const branch = getCustomerClaimShipmentView({ direction: "cambio", status: "en_sucursal", modality: "cambio_sucursal" })
-  assert.equal(branch?.statusLabel, "Disponible temporalmente en sucursal Andreani")
-  assert.doesNotMatch(JSON.stringify(branch), /\d+ días|vence/, "sin inventar el plazo de la sucursal")
+  assert.equal(branch?.statusLabel, "Disponible temporalmente en la sucursal")
+  assert.doesNotMatch(JSON.stringify(branch), /\d+ días|vence|Andreani/, "sin inventar el plazo de la sucursal ni nombrar al transportista")
   assert.equal(getCustomerClaimShipmentView({ direction: "cambio", status: "en_sucursal", exchange_outcome: "no_completado" })?.statusLabel, "Cambio no completado")
   assert.equal(getCustomerClaimShipmentView({ direction: "cambio", status: "cancelada" }), null)
 })
@@ -67,9 +68,10 @@ test("cliente, CAMBIO: sucursal, qué preparar y qué pasa si no entrega el orig
 test("cliente, RETIRO y REENVÍO: etiqueta sólo de la devolución generada; reenvío a retirar en sucursal", () => {
   const dropoff = getCustomerClaimShipmentView({ direction: "devolucion", status: "generada", modality: "despacho_sucursal", branch_name: "Sucursal Once" })
   assert.equal(dropoff?.label, true)
-  // Devolución: nunca una sucursal fija ni la de BEYONIX. Sucursal Andreani
-  // habilitada + etiqueta, que define envío y destino.
-  assert.match(dropoff?.instructions.join(" ") ?? "", /acercalo a una sucursal Andreani habilitada con la etiqueta de devolución\. Al escanearla, Andreani identificará automáticamente los datos del envío y su destino\./)
+  // Devolución: nunca una sucursal fija ni la de BEYONIX. Sucursal habilitada
+  // del operador + etiqueta, que define envío y destino.
+  assert.match(dropoff?.instructions.join(" ") ?? "", /acercalo a una sucursal habilitada del operador logístico con la etiqueta de devolución\. Al escanearla, el operador identificará automáticamente los datos del envío y su destino\./)
+  assert.doesNotMatch(JSON.stringify(dropoff), /Andreani/)
   assert.doesNotMatch(JSON.stringify(dropoff), /Sucursal Once|llevalo a/i)
   assert.equal(dropoff?.branchLabel, null)
   assert.equal(getCustomerClaimShipmentView({ direction: "devolucion", status: "pendiente" })?.label, false)
@@ -239,7 +241,7 @@ test("Admin: corregir el método sólo sin efectos reales; con efectos se muestr
     units: [unit("original", "con_cliente", { shipment_id: 1 }), unit("reemplazo", "reservada", { shipment_id: 1 })],
   })
   assert.equal(generated?.methodLock.status, "blocked")
-  assert.match(generated?.methodLock.effects.join(" | ") ?? "", /Operación generada: Cambio en sucursal Andreani \(360000000801\)/)
+  assert.match(generated?.methodLock.effects.join(" | ") ?? "", /Operación generada: Cambio en sucursal \(360000000801\)/)
   assert.match(generated?.methodLock.correction ?? "", /primero cancelá la operación Andreani con un motivo/)
 
   const moving = getAdminClaimLogisticsView({
@@ -342,9 +344,9 @@ test("Admin: resumen simple (método, sucursal, Andreani, inspección, incidenci
 
 test("cliente: en sucursal con la fecha REAL de Andreani, sin countdown; sin fecha, sólo 'en sucursal'", () => {
   const withDate = getCustomerClaimShipmentView({ direction: "cambio", status: "en_sucursal", branch_custody_since: "2026-09-28T15:00:00Z" })
-  assert.equal(withDate?.statusLabel, "Disponible temporalmente en sucursal Andreani desde el 28/09/2026")
+  assert.equal(withDate?.statusLabel, "Disponible temporalmente en la sucursal desde el 28/09/2026")
   assert.doesNotMatch(JSON.stringify(withDate), /vence|restan|quedan \d|días/i)
-  assert.equal(getCustomerClaimShipmentView({ direction: "cambio", status: "en_sucursal" })?.statusLabel, "Disponible temporalmente en sucursal Andreani")
+  assert.equal(getCustomerClaimShipmentView({ direction: "cambio", status: "en_sucursal" })?.statusLabel, "Disponible temporalmente en la sucursal")
 })
 
 test("seguridad: rutas del cliente no aceptan sucursal/contrato/ambiente/modalidad/costo; buscador de sucursales sólo Admin", () => {

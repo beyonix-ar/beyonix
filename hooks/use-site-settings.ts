@@ -32,7 +32,21 @@ interface SiteSettingsResponse {
     interestFreeOffer?: PublicInterestFreeOffer | null
     financedPricePolicy?: FinancedPricePolicy
     localDelivery?: PublicLocalDeliverySettings
+    checkoutCarriers?: PublicCheckoutCarriers
   }
+}
+
+/** Transportistas cotizables en el checkout (sólo flags públicos; el servidor revalida al cotizar y al crear la orden). */
+export interface PublicCheckoutCarriers {
+  primaryCarrier: "andreani" | "correo_argentino"
+  correoArgentino: boolean
+}
+
+const ANDREANI_ONLY_CHECKOUT_CARRIERS: PublicCheckoutCarriers = { primaryCarrier: "andreani", correoArgentino: false }
+
+function normalizePublicCheckoutCarriers(value: PublicCheckoutCarriers | undefined): PublicCheckoutCarriers {
+  if (!value || value.correoArgentino !== true) return ANDREANI_ONLY_CHECKOUT_CARRIERS
+  return { primaryCarrier: value.primaryCarrier === "correo_argentino" ? "correo_argentino" : "andreani", correoArgentino: true }
 }
 
 // Varios componentes de una misma pantalla (ej. checkout + resumen del
@@ -137,6 +151,7 @@ export function useSiteSettings() {
   const [financedPricePolicy, setFinancedPricePolicy] = useState<FinancedPricePolicy>(DEFAULT_FINANCED_PRICE_POLICY)
   // Envío BEYONIX: sin configuración leída no se ofrece (el servidor revalida igual).
   const [localDelivery, setLocalDelivery] = useState<PublicLocalDeliverySettings | null>(null)
+  const [checkoutCarriers, setCheckoutCarriers] = useState<PublicCheckoutCarriers>(ANDREANI_ONLY_CHECKOUT_CARRIERS)
 
   useEffect(() => {
     let active = true
@@ -165,6 +180,10 @@ export function useSiteSettings() {
           : DEFAULT_FINANCED_PRICE_POLICY,
       )
       setLocalDelivery(data.settings?.localDelivery ?? null)
+      setCheckoutCarriers((current) => {
+        const next = normalizePublicCheckoutCarriers(data.settings?.checkoutCarriers)
+        return current.primaryCarrier === next.primaryCarrier && current.correoArgentino === next.correoArgentino ? current : next
+      })
     }
 
     siteSettingsListeners.add(applySettings)
@@ -180,6 +199,7 @@ export function useSiteSettings() {
         setPricing(DEFAULT_PRICING_SETTINGS)
         setInterestFreeOffer(null)
         setLocalDelivery(null)
+        setCheckoutCarriers(ANDREANI_ONLY_CHECKOUT_CARRIERS)
       })
       .finally(() => {
         if (active) setLoading(false)
@@ -201,5 +221,6 @@ export function useSiteSettings() {
     interestFreeOffer,
     financedPricePolicy,
     localDelivery,
+    checkoutCarriers,
   }
 }

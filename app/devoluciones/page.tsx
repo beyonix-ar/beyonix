@@ -58,7 +58,7 @@ const steps = [
   {
     number: "03",
     title: "Recibí las instrucciones",
-    description: "BEYONIX analizará el pedido y te indicará por el chat la solución y, si corresponde devolverlo, cómo embalarlo para entregarlo en una sucursal Andreani (no se realizan retiros a domicilio).",
+    description: "BEYONIX analizará el pedido y te indicará por el chat la solución y, si corresponde devolverlo, cómo embalarlo para entregarlo en una sucursal habilitada del operador logístico (no se realizan retiros a domicilio).",
   },
   {
     number: "04",
@@ -142,8 +142,8 @@ export default function DevolucionesPage() {
               BEYONIX. Dentro de las 24 horas te informamos el código de identificación del trámite.
             </p>
             <p>
-              BEYONIX genera la etiqueta de Andreani y vos entregás el producto en una sucursal
-              Andreani habilitada, con sus accesorios y elementos recibidos. Conservá el embalaje
+              BEYONIX genera la etiqueta de envío y vos entregás el producto en una sucursal
+              habilitada del operador logístico, con sus accesorios y elementos recibidos. Conservá el embalaje
               siempre que sea posible. Se aplican únicamente las excepciones previstas por la
               normativa vigente.
             </p>
@@ -169,7 +169,7 @@ export default function DevolucionesPage() {
             </p>
             <p>
               Es la garantía legal de la Ley 24.240; BEYONIX no ofrece una garantía extendida
-              adicional. Si el producto debe trasladarse, el envío por Andreani es a cargo de BEYONIX.
+              adicional. Si el producto debe trasladarse, el envío es a cargo de BEYONIX.
             </p>
             <p>
               La cobertura comprende fallas de origen y defectos de funcionamiento. Los golpes

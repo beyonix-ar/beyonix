@@ -97,7 +97,7 @@ export function getCustomerShippingMilestone(
         [order.shipping_provider, order.envio_proveedor].some((provider) => (provider ?? "").toLowerCase() === "andreani")
       return {
         label: SHIPPING_STAGE_LABELS.dispatched,
-        detail: andreani ? "Andreani recibió tu paquete." : "Tu pedido fue despachado.",
+        detail: andreani ? "La empresa de envíos recibió tu paquete." : "Tu pedido fue despachado.",
       }
     }
     case "ready":
@@ -424,7 +424,7 @@ const SHIPPING_STEP_DETAILS: Record<ShippingStage, { reached: string; pending: s
   preparing: { reached: "Estamos preparando tu pedido.", pending: "Este paso empieza cuando se confirme el pago." },
   ready: { reached: "Tu pedido ya está preparado y listo para salir.", pending: "Se completa cuando terminemos de preparar tu pedido." },
   dispatched: { reached: "Tu pedido fue despachado.", pending: "Se completa cuando entreguemos tu paquete al transporte." },
-  in_transit: { reached: "Tu pedido está en camino.", pending: "Este paso se activa cuando Andreani inicia el transporte." },
+  in_transit: { reached: "Tu pedido está en camino.", pending: "Este paso se activa cuando la empresa de envíos inicia el transporte." },
   delivered: { reached: "Tu pedido fue entregado.", pending: "Último paso del recorrido." },
 }
 
@@ -788,4 +788,41 @@ export function nonEmptyAccountText(value: string | undefined) {
   const trimmed = value?.trim()
 
   return trimmed ? trimmed : undefined
+}
+
+export interface OrderPickupBranchSource {
+  shipping_provider?: string | null
+  shipping_branch?: unknown
+  andreani_sucursal_nombre?: string | null
+  andreani_sucursal_direccion?: string | null
+  andreani_sucursal_localidad?: string | null
+  andreani_sucursal_provincia?: string | null
+  andreani_sucursal_cp?: string | null
+}
+
+/**
+ * Sucursal de retiro según el transportista persistido en el pedido (nunca el
+ * principal configurado hoy): Correo Argentino usa shipping_branch; Andreani y
+ * los pedidos históricos, las columnas andreani_sucursal_*.
+ */
+export function getOrderPickupBranch(order: OrderPickupBranchSource): { name: string; address: string } | null {
+  if ((order.shipping_provider ?? "").toLowerCase() === "correo_argentino") {
+    const branch = order.shipping_branch
+    if (!branch || typeof branch !== "object" || Array.isArray(branch)) return null
+    const record = branch as Record<string, unknown>
+    const text = (value: unknown) => (typeof value === "string" && value.trim() ? value.trim() : null)
+    const name = text(record.name) ?? text(record.code)
+    if (!name) return null
+    const postalCode = text(record.postalCode)
+    const street = text(record.address)
+    const locality = text(record.locality)
+    // El snapshot de MiCorreo suele traer la localidad dentro de la dirección: no se repite.
+    const localityKey = locality?.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase()
+    const streetKey = street?.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase() ?? ""
+    const address = [street, localityKey && streetKey.split(",").map((part) => part.trim()).includes(localityKey) ? null : locality].filter(Boolean).join(", ")
+    return { name, address: `${address}${postalCode ? ` (CP ${postalCode})` : ""}` }
+  }
+  if (!order.andreani_sucursal_nombre) return null
+  const address = [order.andreani_sucursal_direccion, order.andreani_sucursal_localidad, order.andreani_sucursal_provincia].filter(Boolean).join(", ")
+  return { name: order.andreani_sucursal_nombre, address: `${address}${order.andreani_sucursal_cp ? ` (CP ${order.andreani_sucursal_cp})` : ""}` }
 }

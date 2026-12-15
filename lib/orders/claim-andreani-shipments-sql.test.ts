@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs"
 import test from "node:test"
 import { PGlite } from "@electric-sql/pglite"
 import { authorizedClaimNote, refundWithProof } from "./fixtures/claim-compensation-evidence.ts"
+import { CLAIM_RETURN_DROPOFF_INSTRUCTIONS } from "./claim-shipment-view.ts"
 
 // Logística de postventa con la cadena REAL de migraciones de reclamos y el
 // motor REAL de stock (PGlite). Postventa SÓLO por sucursal Andreani y con el
@@ -52,6 +53,8 @@ const CHAIN = [
   // tiene que seguir idéntico con estas migraciones aplicadas.
   "20261106110000_dispatch_records_carrier_filter",
   "20261106120000_claim_local_pickups",
+  // Textos al cliente sin la marca del transportista.
+  "20261214120000_claim_customer_copy_without_carrier",
 ]
 
 type Db = PGlite
@@ -310,10 +313,13 @@ test("RETIRO + REVISIÓN + REENVÍO: RETIRO 400042114 -> recepción -> inspecci�
     await assert.rejects(reserve(db, id, 1, 1, 2, randomUUID(), "garantia"), /REPLACEMENT_REQUIRES_PLAN/, "ni siquiera con excepción de garantía")
     await assert.rejects(plan(db, id, "reemplazo"), /CLAIM_LOGISTICS_OPEN|CLAIM_LOGISTICS_NOT_ALLOWED/)
     await generate(db, returnLeg, ...RETURN, "360000000301")
-    // Mensaje de la base (20261001170000): sucursal Andreani habilitada + etiqueta, nunca una sucursal fija.
+    // Mensaje de la base (20261214120000): sucursal habilitada + etiqueta, nunca una sucursal fija ni la marca del transportista.
     const returnMessage = (await messages(db, id)).at(-1)?.message ?? ""
-    assert.match(returnMessage, /acercalo a una sucursal Andreani habilitada con la etiqueta de devolución/)
-    assert.match(returnMessage, /Andreani identificará automáticamente los datos del envío y su destino/)
+    assert.match(returnMessage, /acercalo a una sucursal habilitada del operador logístico con la etiqueta de devolución/)
+    assert.match(returnMessage, /el operador identificará automáticamente los datos del envío y su destino/)
+    assert.match(returnMessage, /Seguimiento del envío: 360000000301/)
+    assert.doesNotMatch(returnMessage, /Andreani/)
+    assert.equal(returnMessage.split("\n")[1], CLAIM_RETURN_DROPOFF_INSTRUCTIONS, "mismo texto que muestra la cuenta del cliente")
     assert.doesNotMatch(returnMessage, /Sucursal Once|llevalo a/)
     await track(db, returnLeg, "en_transito", "EnvioDespachado", "2026-09-28T10:00:00Z")
     assert.deepEqual(await units(db, id), { "original:en_andreani": 2 })

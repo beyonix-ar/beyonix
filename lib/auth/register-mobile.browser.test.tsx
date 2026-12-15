@@ -167,8 +167,10 @@ for (const theme of ["light", "dark"] as const) {
           assert.ok(box && box.x >= 0 && box.x + box.width <= width, `${name} dentro del viewport`)
         }
 
-        // Dropdown de localidad: opción larga completa, dentro de la pantalla.
+        // Dropdown de localidad: no lista todo; se busca (≥3 caracteres) y la opción larga se ve completa, dentro de la pantalla.
         await locality.click()
+        await page.getByText("Escribí al menos 3 caracteres para buscar tu localidad").waitFor()
+        await page.getByRole("textbox", { name: "Buscar localidad" }).fill("autonoma")
         const option = page.locator(`[role=option]:has-text("${LONG_LOCALITY}")`)
         await option.waitFor()
         const optionBox = await option.boundingBox()

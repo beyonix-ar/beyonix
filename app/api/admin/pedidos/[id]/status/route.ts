@@ -1,6 +1,11 @@
 import { NextResponse } from "next/server"
 
 import { requireOperator } from "@/app/api/admin/clientes/_auth"
+import {
+  correoArgentinoOrderGuardError,
+  getCorreoArgentinoStatusChangeError,
+  isCorreoArgentinoOrder,
+} from "@/lib/correo-argentino/dispatch"
 import { appendOrderAuditEvent } from "@/lib/orders/order-audit"
 import { sendOrderStateEmail } from "@/lib/orders/order-status-notifications"
 import { isOrderPaymentConfirmed } from "@/lib/orders/order-payment-status"
@@ -81,6 +86,9 @@ const STATUS_CHANGE_UNCHANGED_COLUMNS = [
   "delivered_at",
   "andreani_envio_id",
 ] as const
+
+/** Correo Argentino: además, el seguimiento validado contra la importación. */
+const CORREO_ARGENTINO_UNCHANGED_COLUMNS = [...STATUS_CHANGE_UNCHANGED_COLUMNS, "tracking_number"] as const
 
 function normalizeExternalUrl(value: unknown) {
   if (typeof value !== "string") return null
@@ -168,7 +176,7 @@ export async function PATCH(
 
   const { data: currentOrder, error: currentOrderError } = await auth.admin
     .from("ordenes")
-    .select("id, estado, delivered_at, cancelled_at, payment_status, paid_at, payment_confirmed_amount, financial_status, order_change_status, andreani_envio_id, andreani_estado, andreani_creation_environment, andreani_tracking_event_at, shipping_provider, envio_proveedor")
+    .select("id, estado, delivered_at, cancelled_at, payment_status, paid_at, payment_confirmed_amount, financial_status, order_change_status, andreani_envio_id, andreani_estado, andreani_creation_environment, andreani_tracking_event_at, shipping_provider, envio_proveedor, tracking_number")
     .eq("id", orderId)
     .maybeSingle()
 
@@ -227,6 +235,21 @@ export async function PATCH(
     }
   }
 
+  // Correo Argentino: despachar exige importación confirmada y seguimiento
+  // registrado desde Despachos (ningún rol lo saltea); seguimiento y
+  // transportista no se escriben por esta ruta.
+  const isCorreoArgentino = isCorreoArgentinoOrder(currentOrder)
+  if (isCorreoArgentino) {
+    const correoError = await getCorreoArgentinoStatusChangeError(auth.admin, currentOrder, {
+      dispatched: DISPATCHED_ORDER_STATUSES.includes(estado),
+      trackingNumber: body.tracking_number !== undefined ? trackingNumber : undefined,
+      shippingProvider: body.envio_proveedor !== undefined ? shippingProvider : undefined,
+    })
+    if (correoError) {
+      return NextResponse.json({ error: correoError.error }, { status: correoError.status })
+    }
+  }
+
   // Estados que sólo tienen sentido si existe un envío Andreani real: un
   // pedido cuyo transportista es Andreani no puede pasar a "visita fallida"
   // o "en sucursal" si nunca se generó el envío (andreani_envio_id vacío).
@@ -261,13 +284,13 @@ export async function PATCH(
     ...(estado === "entregado" && !currentOrder.delivered_at
       ? { delivered_at: new Date().toISOString() }
       : {}),
-    ...(body.tracking_number !== undefined
+    ...(body.tracking_number !== undefined && !isCorreoArgentino
       ? { tracking_number: trackingNumber }
       : {}),
     ...(body.tracking_url !== undefined
       ? { tracking_url: normalizeExternalUrl(body.tracking_url) }
       : {}),
-    ...(body.envio_proveedor !== undefined
+    ...(body.envio_proveedor !== undefined && !isCorreoArgentino
       ? { envio_proveedor: shippingProvider }
       : {}),
   }
@@ -279,7 +302,7 @@ export async function PATCH(
     .from("ordenes")
     .update(statusUpdate)
     .eq("id", orderId)
-  for (const column of STATUS_CHANGE_UNCHANGED_COLUMNS) {
+  for (const column of isCorreoArgentino ? CORREO_ARGENTINO_UNCHANGED_COLUMNS : STATUS_CHANGE_UNCHANGED_COLUMNS) {
     const value: unknown = currentOrder[column]
     conditionalUpdate = value === null || value === undefined
       ? conditionalUpdate.is(column, null)
@@ -288,6 +311,10 @@ export async function PATCH(
   const { data, error } = await conditionalUpdate.select().maybeSingle()
 
   if (error) {
+    const correoGuardError = correoArgentinoOrderGuardError(error.message)
+    if (correoGuardError) {
+      return NextResponse.json({ error: correoGuardError }, { status: 409 })
+    }
     return NextResponse.json(
       { error: "No se pudo actualizar el estado del pedido." },
       { status: 500 },

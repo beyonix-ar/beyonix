@@ -98,3 +98,22 @@ test("checkout: Envío BEYONIX no depende de la cotización de Andreani y envía
   // 409 de Envío BEYONIX: se relee la configuración y no se crea el pedido.
   assert.match(page, /response\.status === 409 && isLocalDeliverySelected && !data\?\.code[\s\S]{0,200}refreshCommercialData\(true\)/)
 })
+
+test("multitransportista: Correo Argentino distingue servicio; el transportista principal va primero después de Envío BEYONIX", () => {
+  const correoHomeClassic = getCheckoutShippingOptionKey("correo_argentino", "domicilio", "clasico")
+  const correoHomeExpress = getCheckoutShippingOptionKey("correo_argentino", "domicilio", "expreso")
+  const correoBranch = getCheckoutShippingOptionKey("correo_argentino", "sucursal", "clasico")
+  assert.equal(correoHomeExpress, "correo_argentino:expreso:domicilio")
+  assert.notEqual(correoHomeClassic, correoHomeExpress)
+  const all = [opt(correoBranch), opt(ANDREANI_BRANCH), opt(correoHomeExpress), opt(ANDREANI_HOME), opt(correoHomeClassic), opt(LOCAL_DELIVERY_OPTION_KEY)]
+  assert.deepEqual(sortCheckoutShippingOptions(all).map((option) => option.key), [
+    "beyonix:domicilio", "andreani:domicilio", "andreani:sucursal",
+    "correo_argentino:clasico:domicilio", "correo_argentino:expreso:domicilio", "correo_argentino:clasico:sucursal",
+  ])
+  assert.deepEqual(sortCheckoutShippingOptions(all, "correo_argentino").map((option) => option.key).slice(0, 4), [
+    "beyonix:domicilio", "correo_argentino:clasico:domicilio", "correo_argentino:expreso:domicilio", "correo_argentino:clasico:sucursal",
+  ])
+  const carriers = all.filter((option) => option.key !== LOCAL_DELIVERY_OPTION_KEY)
+  assert.equal(resolveCheckoutShippingSelection(null, carriers, { primaryCarrier: "correo_argentino" }), correoHomeClassic)
+  assert.equal(resolveCheckoutShippingSelection(null, carriers), ANDREANI_HOME)
+})
