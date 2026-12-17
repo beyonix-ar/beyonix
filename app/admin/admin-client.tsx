@@ -18,6 +18,7 @@ import {
   Package,
   PackageCheck,
   Percent,
+  ReceiptText,
   Settings2,
   ShieldCheck,
   ShoppingCart,
@@ -412,6 +413,12 @@ export function AdminClient({ children }: { children: ReactNode }) {
         icon: <FileText className="size-4" />,
         notificationCount: invoiceCountError ? undefined : invoicePendingCount,
         notificationTone: "invoice",
+      },
+      {
+        key: "facturacion-manual",
+        label: "Facturación manual",
+        description: "Ventas externas sin pedido",
+        icon: <ReceiptText className="size-4" />,
       },
       {
         key: "clientes",

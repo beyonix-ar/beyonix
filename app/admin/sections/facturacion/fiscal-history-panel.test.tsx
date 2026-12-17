@@ -26,7 +26,7 @@ const previousDay = previous.toISOString().slice(0, 10)
 
 function fixtureDocument(kind: FiscalKind, id: string, date: string, number: number): FiscalDocument {
   return {
-    kind, id, order_id: 18 + number, point: 1, number,
+    kind, id, source: "order", order_id: 18 + number, manual_invoice_id: null, reference: null, point: 1, number,
     display_number: `0001-${String(number).padStart(8, "0")}`,
     client: "Lucas Espinosa", document: "30111222", issued_at: `${date}T15:00:00Z`, day: date,
     amount: 100, cae: `CAE-${number}`, status: "authorized", environment: "production",

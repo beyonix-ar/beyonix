@@ -2,6 +2,7 @@ import { NextResponse } from "next/server"
 
 import { isCronRequestAuthorized } from "@/lib/auth/cron-auth"
 import { buildFiscalVoucherPdf } from "@/lib/arca/admin-invoice-pdf"
+import { buildManualVoucherPdf } from "@/lib/arca/manual-invoice-pdf"
 import { arcaAutoInvoicingView, type ArcaAutoInvoicingControl } from "@/lib/arca/auto-invoicing-control"
 import { getArcaConfigurationStatus, requireArcaConfiguration, type ArcaConfiguration } from "@/lib/arca/configuration"
 import { ArcaConfigurationError } from "@/lib/arca/environment"
@@ -40,6 +41,8 @@ async function deliverVoucherEmails() {
         return { data, error }
       },
       buildPdf: (orderId, kind, creditNoteId) => buildFiscalVoucherPdf(admin, orderId, kind, creditNoteId),
+      buildManualPdf: (invoiceId, creditNoteId) =>
+        buildManualVoucherPdf(admin, invoiceId, creditNoteId ? "credit_note" : "invoice", creditNoteId),
       send: (payload) => sendEmailWithAttachment(payload),
       siteUrl: resolveConfiguredSiteUrl(),
     })

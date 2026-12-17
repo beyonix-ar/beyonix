@@ -5,6 +5,7 @@ import QRCode from "qrcode"
 
 import { isFiscalArcaVoucher } from "@/lib/arca/environment"
 import {
+  CONSUMIDOR_FINAL_VAT_CONDITION,
   formatReceiverDocument,
   receiverDisplayName,
   receiverDocTypeLabel,
@@ -65,7 +66,21 @@ export interface InvoicePdfOrder {
     number: number
   }
   orden_items?: InvoicePdfItem[]
+  /**
+   * Comprobantes de facturación manual (sin pedido): reemplaza la línea
+   * "Pedido: BX-…" por la referencia de la venta y el bloque de entrega por el
+   * domicilio del receptor (o "No informado"). Sin estos campos, el PDF de un
+   * pedido es idéntico al de siempre.
+   */
+  reference_text?: string | null
+  address_lines?: string[] | null
+  /** Vista previa de un borrador: sin número, sin CAE, sin QR y sin validez fiscal. */
+  preview?: boolean
 }
+
+/** Leyenda exigida por la RG 1415 (Anexo II, Ap. A, Título II, inc. d) cuando el receptor es consumidor final. */
+export const CONSUMIDOR_FINAL_LEGEND = "A CONSUMIDOR FINAL"
+const PREVIEW_WATERMARK = "VISTA PREVIA - SIN VALIDEZ FISCAL"
 
 interface InvoiceDetailLine {
   label: string
@@ -375,7 +390,9 @@ export async function generateInvoicePdf(order: InvoicePdfOrder) {
   const documentTitle = order.document_title ?? "FACTURA"
   const detailTitle = order.detail_title ?? "DETALLE DE FACTURA"
   const totalLabel = voucherType === 13 ? "TOTAL ACREDITADO" : "TOTAL"
-  const isTestVoucher = !isFiscalArcaVoucher(order.arca_environment)
+  const isPreview = order.preview === true
+  const isTestVoucher = isPreview || !isFiscalArcaVoucher(order.arca_environment)
+  const voucherNumberText = isPreview ? "BORRADOR" : formatInvoiceNumber(order.invoice_point, order.invoice_number)
   // Determinista: los metadatos no llevan la hora de generación (pdf-lib usa
   // "ahora" por defecto). El mismo comprobante produce siempre los mismos
   // bytes, así un reintento de correo viaja con el contenido idéntico.
@@ -490,7 +507,7 @@ export async function generateInvoicePdf(order: InvoicePdfOrder) {
 
   const drawFooter = () => {
     if (isTestVoucher) {
-      page.drawText(pdfSafeText(TEST_WATERMARK), {
+      page.drawText(pdfSafeText(isPreview ? PREVIEW_WATERMARK : TEST_WATERMARK), {
         x: 70,
         y: 190,
         size: 22,
@@ -524,7 +541,7 @@ export async function generateInvoicePdf(order: InvoicePdfOrder) {
     if (continuation) {
       drawText("BEYONIX", MARGIN, y - 3, 14, true, BLUE)
       drawRightText(
-        `${documentTitle} ${formatInvoiceNumber(order.invoice_point, order.invoice_number)}`,
+        `${documentTitle} ${voucherNumberText}`,
         PAGE_WIDTH - MARGIN,
         y - 3,
         10,
@@ -606,7 +623,7 @@ export async function generateInvoicePdf(order: InvoicePdfOrder) {
 
   drawText(documentTitle, PAGE_WIDTH / 2 + 38, y - 31, 18, true, WHITE)
   drawText(
-    formatInvoiceNumber(order.invoice_point, order.invoice_number),
+    voucherNumberText,
     PAGE_WIDTH / 2 + 38,
     y - 56,
     12.5,
@@ -632,7 +649,7 @@ export async function generateInvoicePdf(order: InvoicePdfOrder) {
 
   y -= 126
   const addressParts = getInvoiceAddressParts(order)
-  const addressLines = [
+  const addressLines = order.address_lines?.length ? order.address_lines : [
     "Entrega:",
     `Dirección: ${addressParts.street}`,
     `Piso: ${addressParts.floor || "-"}    Dpto: ${addressParts.apartment || "-"}`,
@@ -659,7 +676,7 @@ export async function generateInvoicePdf(order: InvoicePdfOrder) {
     regular,
   )
   const orderLines = wrapText(
-    `Pedido: BX-${1000 + order.id}`,
+    order.reference_text || `Pedido: BX-${1000 + order.id}`,
     clientLeftWidth,
     9.5,
     regular,
@@ -683,6 +700,11 @@ export async function generateInvoicePdf(order: InvoicePdfOrder) {
     borderWidth: 0.7,
   })
   drawText("DATOS DEL RECEPTOR", MARGIN + 14, y - 19, 9.5, true, BLUE)
+  // RG 1415, Anexo II, Ap. A, Título II, inc. d) (texto según RG 5866/2026): leyenda obligatoria
+  // cuando el receptor es consumidor final en IVA, para toda clase de comprobante.
+  if (order.receiver.vatCondition === CONSUMIDOR_FINAL_VAT_CONDITION) {
+    drawRightText(CONSUMIDOR_FINAL_LEGEND, MARGIN + contentWidth - 14, y - 19, 9.5, true, BLUE)
+  }
   const nameHeight = drawWrappedText(
     receiverNameText,
     MARGIN + 14,
@@ -712,7 +734,7 @@ export async function generateInvoicePdf(order: InvoicePdfOrder) {
     9.5,
   )
   drawWrappedText(
-    `Pedido: BX-${1000 + order.id}`,
+    order.reference_text || `Pedido: BX-${1000 + order.id}`,
     MARGIN + 14,
     y - 45 - nameHeight - dniHeight - emailHeight,
     clientLeftWidth,
@@ -954,16 +976,18 @@ export async function generateInvoicePdf(order: InvoicePdfOrder) {
     drawText("FISCAL", MARGIN + 28, y - 53, 8, true, TEST_MARK)
   }
   drawText(
-    isTestVoucher ? "COMPROBANTE DE PRUEBA - ARCA HOMOLOGACIÓN" : "COMPROBANTE AUTORIZADO",
+    isPreview
+      ? "VISTA PREVIA - NO ES UN COMPROBANTE"
+      : isTestVoucher ? "COMPROBANTE DE PRUEBA - ARCA HOMOLOGACIÓN" : "COMPROBANTE AUTORIZADO",
     MARGIN + 96,
     y - 23,
     10,
     true,
     isTestVoucher ? TEST_MARK : BLUE,
   )
-  drawText(`CAE: ${order.invoice_cae}`, MARGIN + 96, y - 47, 11, true, DARK)
+  drawText(isPreview ? "CAE: se asigna al emitir" : `CAE: ${order.invoice_cae}`, MARGIN + 96, y - 47, 11, true, DARK)
   drawText(
-    `Vencimiento CAE: ${formatDate(order.invoice_cae_due)}`,
+    isPreview ? "Vencimiento CAE: -" : `Vencimiento CAE: ${formatDate(order.invoice_cae_due)}`,
     MARGIN + 96,
     y - 66,
     10,
@@ -971,7 +995,9 @@ export async function generateInvoicePdf(order: InvoicePdfOrder) {
     DARK,
   )
   drawText(
-    isTestVoucher
+    isPreview
+      ? "Sin validez fiscal: vista previa de un borrador, no autorizada por ARCA."
+      : isTestVoucher
       ? "Sin validez fiscal: emitido en el ambiente de pruebas de ARCA."
       : "El QR permite constatar este comprobante en ARCA.",
     MARGIN + 96,

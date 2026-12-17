@@ -39,6 +39,9 @@ test("un solo camino de emisión: Admin y worker usan el mismo servicio; nadie l
     "app/api/admin/orders/[id]/invoice/route.ts",
     "lib/arca/fixtures/arca-invoicing-db.ts",
     "lib/arca/invoice-automation.ts",
+    // Facturas manuales (ventas externas): mismo gateway y mismo lock de
+    // numeración que claim_arca_invoice; nunca llama a WSFE directo.
+    "lib/arca/manual-invoice-emission.ts",
     "lib/arca/wsfe-invoice-gateway.ts",
     "lib/arca/wsfe.ts",
     // Resolución financiera: Factura C antes de la NC y del reintegro, con el
@@ -48,6 +51,9 @@ test("un solo camino de emisión: Admin y worker usan el mismo servicio; nadie l
   const resolution = read("lib/orders/financial-resolution-server.ts")
   assert.match(resolution, /processArcaInvoice\(admin, \{[\s\S]*orderId,\s*manual: true,/)
   assert.doesNotMatch(resolution, /fecaeSolicitar|claim_arca_invoice/)
+  const manual = read("lib/arca/manual-invoice-emission.ts")
+  assert.match(manual, /gateway\.requestCae\(/)
+  assert.doesNotMatch(manual, /fecaeSolicitar\(|^import (?!type )[^\n]*from "\.\/wsfe(\.ts)?"/m)
   // Ninguna pantalla (cliente o Admin) dispara la facturación por su cuenta.
   assert.ok(offenders.every((path) => !/^(components|context|hooks)\//.test(path) && !/\.tsx$/.test(path)))
 })

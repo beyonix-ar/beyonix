@@ -39,9 +39,10 @@ type Filters = {
   cae: string
   amount: string
   status: string
+  source: string
 }
 
-const EMPTY_FILTERS: Filters = { search: "", number: "", order: "", client: "", document: "", from: "", to: "", cae: "", amount: "", status: "" }
+const EMPTY_FILTERS: Filters = { search: "", number: "", order: "", client: "", document: "", from: "", to: "", cae: "", amount: "", status: "", source: "" }
 
 function documentDate(day: string) {
   return new Intl.DateTimeFormat("es-AR", { dateStyle: "long", timeZone: "UTC" }).format(new Date(`${day}T12:00:00Z`))
@@ -224,8 +225,16 @@ export function FiscalHistoryPanel({ kind }: { kind: FiscalKind }) {
     setError("")
     try {
       const params = new URLSearchParams()
-      if (kind === "credit_note") { params.set("type", "credit_note"); params.set("note", item.id) }
-      const response = await adminRequest(`/api/admin/orders/${item.order_id}/invoice/pdf?${params}`)
+      let url: string
+      if (item.source === "manual" && item.manual_invoice_id) {
+        params.set("kind", kind)
+        if (kind === "credit_note") params.set("note", item.id.slice(2))
+        url = `/api/admin/manual-invoices/${item.manual_invoice_id}/pdf?${params}`
+      } else {
+        if (kind === "credit_note") { params.set("type", "credit_note"); params.set("note", item.id) }
+        url = `/api/admin/orders/${item.order_id}/invoice/pdf?${params}`
+      }
+      const response = await adminRequest(url)
       if (!response.ok) throw new Error("No se pudo obtener el comprobante.")
       const blob = await response.blob()
       if (preview && tab) {
@@ -289,6 +298,11 @@ export function FiscalHistoryPanel({ kind }: { kind: FiscalKind }) {
             <option value="">Todos</option>
             <option value="authorized">Autorizada</option>
           </AdminSelect>
+          <AdminSelect title="Origen" ariaLabel="Origen del comprobante" value={filters.source} compact onChange={(value) => changeFilter("source", value)}>
+            <option value="">Todos</option>
+            <option value="order">Pedido web</option>
+            <option value="manual">Venta externa</option>
+          </AdminSelect>
         </div>
       </details>
 
@@ -308,14 +322,16 @@ export function FiscalHistoryPanel({ kind }: { kind: FiscalKind }) {
             {rows.map((item) => <div key={item.id} data-fiscal-row={item.id} className="grid min-w-0 grid-cols-2 gap-x-3 gap-y-2 px-2 py-3 text-xs text-white/75 sm:grid-cols-[auto_repeat(3,minmax(0,1fr))] xl:grid-cols-[auto_1fr_1fr_1.3fr_.8fr_.8fr_1.2fr_1fr_1.8fr] xl:items-center">
               <input type="checkbox" aria-label={`Seleccionar ${kind === "invoice" ? "factura" : "nota"} ${item.display_number}`} checked={selected.has(item.id)} onChange={() => toggleIds([item.id])} className="col-span-2 mt-1 sm:col-span-1" />
               <div className="min-w-0"><span className="block text-10px uppercase text-white/45">{kind === "invoice" ? "Factura" : "Nota de crédito"}</span><strong className="text-white">{item.display_number}</strong>{item.environment === "homologation" && <span className="ml-1 text-amber-200">· prueba</span>}</div>
-              <div><span className="block text-10px uppercase text-white/45">Pedido</span>BX-{1000 + item.order_id}{kind === "credit_note" && item.original_point && item.original_number && <span className="block text-white/55">Factura {number(item.original_point, item.original_number)}</span>}</div>
+              <div><span className="block text-10px uppercase text-white/45">{item.source === "manual" ? "Venta externa" : "Pedido web"}</span>{item.source === "manual" ? item.reference : `BX-${1000 + Number(item.order_id)}`}{kind === "credit_note" && item.original_point && item.original_number && <span className="block text-white/55">Factura {number(item.original_point, item.original_number)}</span>}</div>
               <div className="min-w-0"><span className="block text-10px uppercase text-white/45">Cliente</span><span className="block truncate font-semibold text-white">{item.client || "Consumidor final"}</span><span className="block truncate text-white/55">{item.document || "Sin documento"}</span></div>
               <div><span className="block text-10px uppercase text-white/45">Fecha</span>{documentDate(item.day)}</div>
               <div><span className="block text-10px uppercase text-white/45">{kind === "invoice" ? "Total" : "Importe"}</span>{formatPrice(Number(item.amount))}</div>
               <div className="min-w-0"><span className="block text-10px uppercase text-white/45">CAE</span><span className="block truncate" title={item.cae}>{item.cae}</span>{kind === "credit_note" && item.reason && <span className="block truncate text-white/55" title={item.reason}>{item.reason}</span>}</div>
               <div><span className="block text-10px uppercase text-white/45">Estado</span><AdminBadge tone="success">Autorizada</AdminBadge></div>
               <div className="col-span-2 flex flex-wrap gap-1 sm:col-span-3 xl:col-span-1 xl:justify-end">
-                <AdminSecondaryButton size="sm" onClick={() => router.push(`/admin/pedidos/${item.order_id}?tab=pago`)}><ExternalLink className="size-3.5" />Ver pedido</AdminSecondaryButton>
+                {item.source === "manual"
+                  ? <AdminSecondaryButton size="sm" onClick={() => router.push(`/admin/facturacion-manual?factura=${item.manual_invoice_id}`)}><ExternalLink className="size-3.5" />Ver venta</AdminSecondaryButton>
+                  : <AdminSecondaryButton size="sm" onClick={() => router.push(`/admin/pedidos/${item.order_id}?tab=pago`)}><ExternalLink className="size-3.5" />Ver pedido</AdminSecondaryButton>}
                 <AdminSecondaryButton size="sm" disabled={busy} onClick={() => void singlePdf(item, true)}>Ver comprobante</AdminSecondaryButton>
                 <AdminSecondaryButton size="sm" disabled={busy} onClick={() => void singlePdf(item, false)}>Descargar PDF</AdminSecondaryButton>
               </div>

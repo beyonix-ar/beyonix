@@ -34,8 +34,10 @@ export async function GET(request: Request) {
   const month = Number(params.get("month") ?? currentDay.slice(5, 7))
   const page = Number(params.get("page") ?? 1)
   const day = params.get("day")
+  const source = params.get("source")
 
   if ((kind !== "invoice" && kind !== "credit_note") ||
+      (source !== null && source !== "order" && source !== "manual") ||
       !["today", "month", "all"].includes(period) ||
       !Number.isSafeInteger(page) || page < 1 || page > 100000 ||
       (day !== null && !ISO_DAY.test(day)) || (idsOnly && !day)) {
@@ -65,6 +67,7 @@ export async function GET(request: Request) {
       p_status: optionalFilter(params, "status", 40),
       p_page: idsOnly ? 1 : page,
       p_page_size: idsOnly ? FISCAL_EXPORT_LIMIT + 1 : FISCAL_PAGE_SIZE,
+      p_source: source,
     }
     const amount = params.get("amount")?.trim()
     if (amount) {

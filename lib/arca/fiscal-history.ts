@@ -1,10 +1,19 @@
 export type FiscalKind = "invoice" | "credit_note"
 export type FiscalPeriod = "today" | "month" | "all"
 
+/** order: Factura C de un pedido web. manual: facturación manual (venta externa sin pedido). */
+export type FiscalSource = "order" | "manual"
+
 export interface FiscalDocument {
   kind: FiscalKind
+  /** Pedido: id de la orden (factura) o de la NC. Manual: "m-" + uuid del comprobante. */
   id: string
-  order_id: number
+  source: FiscalSource
+  /** null en comprobantes de facturación manual. */
+  order_id: number | null
+  manual_invoice_id: string | null
+  /** Código FM-… de la factura manual. */
+  reference: string | null
   point: number
   number: number
   display_number: string
@@ -20,6 +29,8 @@ export interface FiscalDocument {
   original_point: number | null
   original_number: number | null
 }
+
+export const MANUAL_FISCAL_ID = /^m-([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/i
 
 export const FISCAL_PAGE_SIZE = 30
 export const FISCAL_EXPORT_LIMIT = 250

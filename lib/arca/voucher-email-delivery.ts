@@ -26,11 +26,18 @@ import type { EmailSendResult, EmailWithAttachmentPayload } from "../email/send-
 export interface VoucherEmailRow {
   id: string
   voucher_key: string
-  order_id: number
-  voucher_kind: "invoice" | "credit_note"
+  /** null en comprobantes de facturación manual (venta externa sin pedido). */
+  order_id: number | null
+  voucher_kind: "invoice" | "credit_note" | "manual_invoice" | "manual_credit_note"
   credit_note_id: string | null
+  manual_invoice_id?: string | null
+  manual_credit_note_id?: string | null
   recipient: string | null
   attempts: number
+}
+
+function isManualVoucher(row: Pick<VoucherEmailRow, "voucher_kind">) {
+  return row.voucher_kind === "manual_invoice" || row.voucher_kind === "manual_credit_note"
 }
 
 export type VoucherPdfResult =
@@ -40,6 +47,8 @@ export type VoucherPdfResult =
 export interface VoucherEmailDependencies {
   rpc: (fn: string, args: Record<string, unknown>) => Promise<{ data: unknown; error: { message?: string } | null }>
   buildPdf: (orderId: number, kind: "invoice" | "credit_note", creditNoteId: string | null) => Promise<VoucherPdfResult>
+  /** PDF de un comprobante de facturación manual. Sin él, esas filas se reintentan más tarde. */
+  buildManualPdf?: (invoiceId: string, creditNoteId: string | null) => Promise<VoucherPdfResult>
   send: (payload: EmailWithAttachmentPayload) => Promise<EmailSendResult>
   /** URL pública para "Ver mi pedido"; null omite el botón. */
   siteUrl: string | null
@@ -75,6 +84,7 @@ export function voucherEmailContent(
   voucher: { type: 11 | 13; point: number; number: number },
   siteUrl: string | null,
 ) {
+  if (isManualVoucher(row) || row.order_id == null) return manualVoucherEmailContent(voucher)
   const orderCode = `BX-${1000 + row.order_id}`
   const voucherName = voucher.type === 13 ? "Nota de Crédito C" : "Factura C"
   const voucherCode = `${pad(voucher.point, 5)}-${pad(voucher.number, 8)}`
@@ -96,6 +106,31 @@ export function voucherEmailContent(
     note: "Comprobante electrónico autorizado por ARCA.",
   })
   return { subject, html }
+}
+
+/**
+ * Venta externa (sin cuenta ni pedido): sin código de pedido ni enlace a "Mis
+ * compras", que el receptor no tiene.
+ */
+function manualVoucherEmailContent(voucher: { type: 11 | 13; point: number; number: number }) {
+  const voucherName = voucher.type === 13 ? "Nota de Crédito C" : "Factura C"
+  const voucherCode = `${pad(voucher.point, 5)}-${pad(voucher.number, 8)}`
+  const isCreditNote = voucher.type === 13
+  const html = renderBeyonixEmail({
+    title: isCreditNote ? "Tu nota de crédito" : "Tu factura",
+    preheader: `${voucherName} ${voucherCode} de tu compra en BEYONIX.`,
+    icon: 0x1F9FE,
+    paragraphs: [
+      isCreditNote
+        ? `Adjuntamos la ${voucherName} emitida sobre tu compra en BEYONIX.`
+        : `Adjuntamos la ${voucherName} de tu compra en BEYONIX.`,
+      "Guardá este correo: el PDF adjunto es tu comprobante.",
+    ],
+    details: [{ label: "Comprobante", value: `${voucherName} ${voucherCode}` }],
+    action: null,
+    note: "Comprobante electrónico autorizado por ARCA.",
+  })
+  return { subject: `${voucherName} ${voucherCode} · BEYONIX`, html }
 }
 
 async function finish(
@@ -120,13 +155,23 @@ async function finish(
 
 async function deliver(deps: VoucherEmailDependencies, row: VoucherEmailRow): Promise<DeliveryOutcome> {
   if (!row.recipient) {
-    await finish(deps, row, "failed", "El pedido no tiene un email válido del comprador.")
+    await finish(deps, row, "failed", isManualVoucher(row)
+      ? "La factura manual no tiene un email del receptor."
+      : "El pedido no tiene un email válido del comprador.")
     return "failed"
   }
 
   let pdf: VoucherPdfResult
   try {
-    pdf = await deps.buildPdf(row.order_id, row.voucher_kind, row.credit_note_id)
+    if (isManualVoucher(row)) {
+      pdf = deps.buildManualPdf && row.manual_invoice_id
+        ? await deps.buildManualPdf(row.manual_invoice_id, row.voucher_kind === "manual_credit_note" ? row.manual_credit_note_id ?? null : null)
+        : { ok: false, status: 503, error: "El envío de comprobantes manuales no está disponible en esta corrida." }
+    } else if (row.order_id != null && (row.voucher_kind === "invoice" || row.voucher_kind === "credit_note")) {
+      pdf = await deps.buildPdf(row.order_id, row.voucher_kind, row.credit_note_id)
+    } else {
+      pdf = { ok: false, status: 422, error: "El envío no identifica un comprobante." }
+    }
   } catch {
     pdf = { ok: false, status: 500, error: "No se pudo generar el PDF del comprobante." }
   }

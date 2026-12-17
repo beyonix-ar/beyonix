@@ -92,7 +92,11 @@ test("historial Admin consulta hoy argentino, rango inclusivo, mes y página sin
     assert.equal(rpcCalls[3].p_from, "2027-10-01")
     assert.equal(rpcCalls[3].p_to, "2027-11-01")
     assert.equal((await GET(request("period=all&from=2026-10-04&to=2026-10-03"))).status, 400)
-    assert.equal(rpcCalls.length, 4)
+    assert.equal(rpcCalls[0].p_source, null)
+    assert.equal((await GET(request("period=all&source=manual"))).status, 200)
+    assert.equal(rpcCalls[4].p_source, "manual")
+    assert.equal((await GET(request("period=all&source=otro"))).status, 400)
+    assert.equal(rpcCalls.length, 5)
   } finally {
     claims.mock.restore(); fetchMock.mock.restore()
     if (previousUrl === undefined) delete process.env.NEXT_PUBLIC_SUPABASE_URL

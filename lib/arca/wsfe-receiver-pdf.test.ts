@@ -124,6 +124,11 @@ test("PDF: imprime el receptor autorizado (razón social, CUIT, condición IVA),
   const anonymous = await pdfContent({ ...order, receiver: { docType: 99, docNumber: 0, name: null, vatCondition: 5 } })
   assert.ok(anonymous.includes(hex("Consumidor final")))
   assert.ok(anonymous.includes(hex("Documento: Sin identificar")))
+  // RG 1415, Anexo II, Ap. A, Título II, inc. d) (según RG 5866/2026): leyenda para todo consumidor final.
+  assert.ok(anonymous.includes(hex("A CONSUMIDOR FINAL")), "consumidor final anónimo: leyenda")
+  const identified = await pdfContent({ ...order, receiver: { docType: 96, docNumber: 30111222, name: "Lucía Ñandú", vatCondition: 5 } })
+  assert.ok(identified.includes(hex("A CONSUMIDOR FINAL")), "consumidor final con DNI: leyenda")
+  assert.ok(!content.includes(hex("A CONSUMIDOR FINAL")), "Responsable Monotributo: sin la leyenda")
 })
 
 test("PDF determinista: el mismo comprobante genera los mismos bytes aunque pase el tiempo (idempotencia del correo)", async () => {

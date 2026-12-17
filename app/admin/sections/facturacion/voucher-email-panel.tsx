@@ -16,8 +16,9 @@ import {
 
 interface VoucherEmailRow {
   id: string
-  order_id: number
-  voucher_kind: "invoice" | "credit_note"
+  /** null en comprobantes de facturación manual (venta externa). */
+  order_id: number | null
+  voucher_kind: "invoice" | "credit_note" | "manual_invoice" | "manual_credit_note"
   recipient: string | null
   status: "pending" | "sending" | "failed" | "skipped" | "review"
   attempts: number
@@ -27,6 +28,10 @@ interface VoucherEmailRow {
 }
 
 type EmailAction = "retry" | "resolve_sent"
+
+function emailRowReference(row: Pick<VoucherEmailRow, "order_id">) {
+  return row.order_id == null ? "Venta externa" : `BX-${1000 + row.order_id}`
+}
 
 const STATUS: Readonly<Record<VoucherEmailRow["status"], { label: string; tone: "info" | "warning" | "danger" }>> = {
   pending: { label: "En cola", tone: "info" },
@@ -126,8 +131,8 @@ export function VoucherEmailPanel() {
         <div className="divide-y divide-white/8">
           {rows.map((row) => (
             <div key={row.id} className="flex flex-wrap items-center gap-3 px-1 py-2.5 text-sm text-white/78">
-              <span className="font-black text-white">BX-{1000 + row.order_id}</span>
-              <span>{row.voucher_kind === "credit_note" ? "Nota de crédito" : "Factura"}</span>
+              <span className="font-black text-white">{emailRowReference(row)}</span>
+              <span>{row.voucher_kind === "credit_note" || row.voucher_kind === "manual_credit_note" ? "Nota de crédito" : "Factura"}</span>
               <AdminBadge tone={STATUS[row.status].tone}>{STATUS[row.status].label}</AdminBadge>
               <span className="min-w-0 flex-1 truncate text-xs text-white/50">
                 {row.recipient ?? "Sin email"}{row.last_error ? ` · ${row.last_error}` : ""}
@@ -154,7 +159,7 @@ export function VoucherEmailPanel() {
           open
           compact
           title={retrying.action === "resolve_sent" ? "Marcar como enviado" : "Reintentar envío"}
-          eyebrow={`BX-${1000 + retrying.row.order_id}`}
+          eyebrow={emailRowReference(retrying.row)}
           description={
             retrying.action === "resolve_sent"
               ? "Confirmá sólo si verificaste que el correo llegó (panel del proveedor o el cliente). No se envía nada."

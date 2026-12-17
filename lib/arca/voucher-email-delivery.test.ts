@@ -237,3 +237,41 @@ test("cola: reserva de a una y respeta el presupuesto de tiempo (nunca deja fila
   assert.equal(rows.length, 1)
   assert.ok(calls.filter((call) => call.fn === "claim_arca_voucher_emails").every((call) => call.args.p_limit === 1))
 })
+
+test("facturación manual: PDF manual, sin código de pedido ni enlace a la cuenta, y sin tocar buildPdf de pedidos", async () => {
+  const manualRow = row({
+    voucher_key: "manual_invoice:5b0c2a52-8a1f-4c55-9a52-3a0c4f1e2d11", order_id: null, voucher_kind: "manual_invoice",
+    manual_invoice_id: "5b0c2a52-8a1f-4c55-9a52-3a0c4f1e2d11", manual_credit_note_id: null,
+  })
+  const manualPdfCalls: Array<[string, string | null]> = []
+  const { deps, sent, finishes } = harness([manualRow], {
+    buildPdf: async () => { throw new Error("no debe generarse un PDF de pedido") },
+    buildManualPdf: async (invoiceId, noteId) => { manualPdfCalls.push([invoiceId, noteId]); return PDF },
+  })
+  assert.equal((await processVoucherEmailQueue(deps)).sent, 1)
+  assert.deepEqual(manualPdfCalls, [["5b0c2a52-8a1f-4c55-9a52-3a0c4f1e2d11", null]])
+  assert.equal(sent[0].subject, "Factura C 00003-00000008 · BEYONIX")
+  assert.ok(!sent[0].html.includes("BX-"))
+  assert.ok(!sent[0].html.includes("/cuenta/compras"))
+  assert.equal(finishes()[0].p_outcome, "sent")
+})
+
+test("facturación manual: la NC usa su propio id y sin constructor manual la fila se reintenta (nunca se pierde)", async () => {
+  const noteRow = row({
+    voucher_key: "manual_credit_note:8d0c2a52-8a1f-4c55-9a52-3a0c4f1e2d12", order_id: null, voucher_kind: "manual_credit_note",
+    manual_invoice_id: "5b0c2a52-8a1f-4c55-9a52-3a0c4f1e2d11", manual_credit_note_id: "8d0c2a52-8a1f-4c55-9a52-3a0c4f1e2d12",
+  })
+  const calls: Array<string | null> = []
+  const withBuilder = harness([{ ...noteRow }], {
+    buildManualPdf: async (_invoice, noteId) => { calls.push(noteId); return { ...PDF, voucher: { type: 13, point: 3, number: 2 } } },
+  })
+  await processVoucherEmailQueue(withBuilder.deps)
+  assert.deepEqual(calls, ["8d0c2a52-8a1f-4c55-9a52-3a0c4f1e2d12"])
+  assert.match(withBuilder.sent[0].subject, /^Nota de Crédito C 00003-00000002/)
+
+  const withoutBuilder = harness([{ ...noteRow }])
+  const result = await processVoucherEmailQueue(withoutBuilder.deps)
+  assert.equal(result.retried, 1)
+  assert.equal(withoutBuilder.sent.length, 0)
+  assert.equal(withoutBuilder.finishes()[0].p_outcome, "retry")
+})
