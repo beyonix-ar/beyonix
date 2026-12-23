@@ -81,12 +81,12 @@ test("una opción de Andreani que ya no existe vuelve a la sugerida (comportamie
 
 test("checkout: Envío BEYONIX no depende de la cotización de Andreani y envía proveedor + importe visto, sin token", () => {
   const page = readFileSync("app/checkout/page.tsx", "utf8").replace(/\r\n/g, "\n")
-  // Se calcula con la configuración pública + CP + subtotal de productos.
-  assert.match(page, /quoteLocalDelivery\(siteSettings\.localDelivery, formData\.cpDestino, baseTotals\.productsTotal\)/)
+  // Se calcula con la configuración pública + destino (provincia, localidad y CP) + subtotal de productos.
+  assert.match(page, /quoteLocalDeliveryForDestination\(siteSettings\.localDelivery, formData, baseTotals\.productsTotal\)/)
   // La opción se muestra aunque Andreani falle: se arma aparte de shippingOptions.
   assert.match(page, /localDeliveryOption \? \[localDeliveryOption, \.\.\.shippingOptions\] : shippingOptions/)
   // Un error/carga de Andreani no bloquea continuar con Envío BEYONIX.
-  assert.match(page, /\(isLocalDeliverySelected \|\| \(shippingQuoteCurrent && !shippingLoading\)\)/)
+  assert.match(page, /\(isLocalDeliverySelected \|\| shippingSelectorEnabled \|\| \(shippingQuoteCurrent && !shippingLoading\)\)/)
   // Selección por clave única.
   assert.match(page, /selectedShippingKey === option\.key/)
   assert.doesNotMatch(page, /setSelectedShippingType/)

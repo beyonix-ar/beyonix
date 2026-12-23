@@ -171,7 +171,7 @@ async function open(options: OpenOptions = {}): Promise<{ page: Page; api: Api; 
     failPatch: false, creates: [], patches: [],
     bumpRowVersion: (id = TARIFF) => { const row = rows.get(id)!; rows.set(id, { ...row, rowVersion: row.rowVersion + 1 }) },
   }
-  const summary = (row: ReturnType<typeof makeRow>) => ({ id: row.id, familyId: row.familyId, versionNumber: 1, name: row.name, status: "draft", validFrom: row.validFrom, validUntil: null, rowVersion: row.rowVersion, updatedAt: row.updatedAt, publishedAt: null, zones: 4, geoRules: 3, rates: 5, errors: 0, warnings: 0 })
+  const summary = (row: ReturnType<typeof makeRow>) => ({ id: row.id, familyId: row.familyId, versionNumber: 1, name: row.name, status: "draft", validFrom: row.validFrom, validUntil: null, rowVersion: row.rowVersion, updatedAt: row.updatedAt, publishedAt: null, zones: 4, geoRules: 3, rates: 5, errors: 0, warnings: 0, postalCodes: [], automatic: false })
   await page.route("**/*", async (route: Route) => {
     const url = new URL(route.request().url())
     if (url.origin !== ORIGIN) return route.abort()
@@ -598,6 +598,7 @@ test("H-05 en HTTP local no seguro: zonas, reglas, tarifas, cajas y claves con i
 
   // Clave de idempotencia real del formulario de creación: UUID v4 estándar sin randomUUID.
   await page.getByRole("tab", { name: "Tarifas" }).click()
+  await page.getByText("Cargar uno a mano").click()
   await page.getByPlaceholder("Ej.: PAQ.AR desde Rosario 17").fill("Tarifario HTTP — Ñ")
   await page.getByRole("button", { name: "Crear borrador vacío" }).click()
   for (let attempt = 0; attempt < 50 && api.creates.length === 0; attempt += 1) await page.waitForTimeout(100)

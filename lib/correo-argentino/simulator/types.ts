@@ -195,6 +195,46 @@ export interface TariffOrigin {
   provinceCode: ProvinceCode | null
 }
 
+/**
+ * Para qué se usa una cotización observada:
+ * construction = con ella se armó (o corrigió) la tarifa: que coincida no prueba nada nuevo.
+ * validation   = llegó después: mide si la tarifa predice bien.
+ * reference    = se conserva como dato, sin armar la tarifa con ella.
+ */
+export const EVIDENCE_ROLES = ["construction", "validation", "reference"] as const
+export type EvidenceRole = (typeof EVIDENCE_ROLES)[number]
+
+/** Cotización leída a mano en MiCorreo. */
+export interface EvidenceCase {
+  id: string
+  role: EvidenceRole
+  service: CorreoSimService
+  deliveryMode: CorreoSimDeliveryMode
+  postalCode: string
+  provinceCode: ProvinceCode
+  locality: string | null
+  dims: [number, number, number]
+  weightG: number
+  /** "Valor del contenido" de MiCorreo: el propio formulario aclara que no es un seguro. */
+  contentValueCents: number | null
+  observedCents: number
+  observedOn: string
+  source: string
+  notes: string | null
+  /** Lo que estimaba la tarifa al registrarla; null si no había cobertura. */
+  estimatedCents: number | null
+  recordedAt: string | null
+  recordedBy: string | null
+}
+
+/** Respaldo de la tarifa. Lo escribe sólo el servidor; el editor de tarifas no puede cambiarlo. */
+export interface TariffEvidence {
+  schemaVersion: 1
+  /** Generador automático que creó el tarifario, si corresponde. */
+  baseline: string | null
+  cases: EvidenceCase[]
+}
+
 /** Contenido versionado de una tarifa (snapshot completo e inmutable al publicar). */
 export interface TariffDocument {
   schemaVersion: 1
@@ -206,6 +246,8 @@ export interface TariffDocument {
   insurance: InsuranceParams
   /** Única política admitida en esta etapa: varios bultos no se cotizan. */
   multiParcelPolicy: "unsupported"
+  /** Ausente en las tarifas cargadas a mano sin cotizaciones registradas. */
+  evidence?: TariffEvidence
 }
 
 export interface TariffMetadata {

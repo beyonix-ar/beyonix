@@ -1,4 +1,5 @@
 import type { QuoteResponse } from "@/lib/correo-argentino/simulator/api-types"
+import { quoteEvidence } from "@/lib/correo-argentino/simulator/evidence"
 import { parseQuoteRequest } from "@/lib/correo-argentino/simulator/request"
 import {
   authorizeCorreoSimulator,
@@ -32,6 +33,7 @@ export async function POST(request: Request) {
       result: quote.result,
       tariff: { id: quote.tariff.id, status: quote.tariff.status, versionNumber: quote.tariff.versionNumber, name: quote.tariff.name },
       quoteDate: quote.quoteDate,
+      evidence: quoteEvidence(quote.tariff.document, quote.input.destination, quote.result),
     }
     return Response.json(body, { headers: NO_STORE })
   } catch (error) {

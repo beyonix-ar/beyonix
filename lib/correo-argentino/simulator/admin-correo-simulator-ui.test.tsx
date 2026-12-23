@@ -20,7 +20,7 @@ function tariff(id: string, name: string, rowVersion = 1) {
 }
 const summary = (row: ReturnType<typeof tariff>) => ({
   id: row.id, familyId: row.familyId, versionNumber: 1, name: row.name, status: "draft", validFrom: row.validFrom, validUntil: null,
-  rowVersion: row.rowVersion, updatedAt: row.updatedAt, publishedAt: null, zones: 4, geoRules: 3, rates: 5, errors: 0, warnings: 0,
+  rowVersion: row.rowVersion, updatedAt: row.updatedAt, publishedAt: null, zones: 4, geoRules: 3, rates: 5, errors: 0, warnings: 0, postalCodes: [], automatic: false,
 })
 
 test("cambios pendientes: pestañas, teclado, versión, navegación, guardado fallido/exitoso, descarte y cancelación", async () => {

@@ -4,11 +4,12 @@ import { useMemo, useState } from "react"
 import { Archive, CopyPlus, FilePlus2, GitCompare, History, Send } from "lucide-react"
 
 import { AdminButton, AdminEmptyState, AdminSection, AdminSelect } from "@/app/admin/components/admin-controls"
-import type { OverviewResponse, TariffDetailResponse, TariffSummary } from "@/lib/correo-argentino/simulator/api-types"
+import type { TariffDetailResponse, TariffSummary } from "@/lib/correo-argentino/simulator/api-types"
 import { diffTariffVersions, type TariffChange } from "@/lib/correo-argentino/simulator/diff"
 import { CORREO_ARGENTINO_PROVINCE_CODES } from "@/lib/correo-argentino/provinces"
 import { hasBlockingIssues } from "@/lib/correo-argentino/simulator/validation"
 import { adminJson, errorMessage, formatDate, newIdempotencyKey, SIM_API } from "./correo-sim-client"
+import { AutoTariff, type AutoTariffProps } from "./auto-tariff"
 import { RateMatrix } from "./rate-matrix"
 import { CommitInput, DraftBar, IssueList, ok, StatusBadge } from "./sim-ui"
 import { usePendingChanges } from "./pending-changes"
@@ -26,12 +27,10 @@ const textParser = (max: number) => (text: string) => ok(text.trim() ? text.trim
 
 type CreateKind = "new" | "duplicate" | "new_version" | "restore"
 
-export function TariffsTab({ overview, editor, selectedId, onSelect, onChanged }: {
-  overview: OverviewResponse
+export function TariffsTab({ overview, editor, selectedId, onSelect, onChanged, onReady, onNavigate }: AutoTariffProps & {
   editor: TariffEditor
   selectedId: string | null
   onSelect: (id: string | null) => void
-  onChanged: () => Promise<void>
 }) {
   const [busy, setBusy] = useState(false)
   const [actionError, setActionError] = useState("")
@@ -129,11 +128,15 @@ export function TariffsTab({ overview, editor, selectedId, onSelect, onChanged }
     <div className="grid gap-5 xl:grid-cols-[320px_minmax(0,1fr)]">
       <div className="space-y-4">
         <AdminSection title="Nuevo tarifario" eyebrow="Crear" compact>
+          <AutoTariff overview={overview} onReady={onReady} onChanged={onChanged} onNavigate={onNavigate} />
+          <details className="mt-3">
+          <summary className="mb-3 cursor-pointer text-sm font-bold text-white/75 hover:text-sky-300">Cargar uno a mano</summary>
           <label className="block"><span className="mb-1 block text-10px font-black uppercase tracking-wider text-white/55">Nombre</span>
             <input value={newName} maxLength={120} onChange={(event) => setNewName(event.target.value)} placeholder="Ej.: PAQ.AR desde Rosario 17" className="admin-control-input admin-ds-control h-9 w-full px-3 text-sm" />
           </label>
-          <AdminButton className="mt-3 w-full" variant="primary" size="sm" icon={<FilePlus2 className="size-4" />} disabled={busy} onClick={() => void create("new", null)}>Crear borrador vacío</AdminButton>
+          <AdminButton className="mt-3 w-full" size="sm" icon={<FilePlus2 className="size-4" />} disabled={busy} onClick={() => void create("new", null)}>Crear borrador vacío</AdminButton>
           <p className="mt-2 text-xs text-white/45">Se crea sin importes ni divisor: cargalos con datos verificados en MiCorreo.</p>
+          </details>
         </AdminSection>
 
         <AdminSection title="Versiones" eyebrow="Tarifario" compact>

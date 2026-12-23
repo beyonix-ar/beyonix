@@ -1,7 +1,9 @@
+import type { QuoteFailureReason } from "../shipping/quote-failure.ts"
 import "server-only"
 
 import { request as httpsRequest } from "node:https"
 
+import { createSharedRequests } from "../async/shared-requests.ts"
 import type {
   CorreoArgentinoAddress,
   CorreoArgentinoAgency,
@@ -82,17 +84,20 @@ export class CorreoArgentinoError extends Error {
   readonly code: CorreoArgentinoErrorCode
   readonly status: number | null
   readonly retryable: boolean
+  /** Sólo clasificación interna de cotizaciones: no se serializa ni se muestra. */
+  readonly reason: QuoteFailureReason | null
 
   constructor(
     code: CorreoArgentinoErrorCode,
     message: string,
-    options: { status?: number | null; retryable?: boolean } = {},
+    options: { status?: number | null; retryable?: boolean; reason?: QuoteFailureReason } = {},
   ) {
     super(message)
     this.name = "CorreoArgentinoError"
     this.code = code
     this.status = options.status ?? null
     this.retryable = options.retryable ?? false
+    this.reason = options.reason ?? null
   }
 
   toJSON(): CorreoArgentinoSafeError {
@@ -241,6 +246,7 @@ export interface CorreoArgentinoHttpRequest {
   headers: Record<string, string>
   body?: string
   timeoutMs: number
+  signal?: AbortSignal
 }
 
 export interface CorreoArgentinoHttpResponse {
@@ -265,6 +271,7 @@ export const httpsTransport: CorreoArgentinoTransport = (request) =>
       if (settled) return
       settled = true
       clearTimeout(timer)
+      request.signal?.removeEventListener("abort", cancel)
       callback()
     }
     const outgoing = httpsRequest(url, { method: request.method, headers }, (incoming) => {
@@ -286,6 +293,12 @@ export const httpsTransport: CorreoArgentinoTransport = (request) =>
       outgoing.destroy()
       finish(() => reject(new CorreoArgentinoError("TIMEOUT", "Correo Argentino tardó demasiado en responder.", { retryable: true })))
     }, request.timeoutMs)
+    function cancel() {
+      finish(() => reject(request.signal?.reason))
+      outgoing.destroy()
+    }
+    if (request.signal?.aborted) return cancel()
+    request.signal?.addEventListener("abort", cancel, { once: true })
     outgoing.on("error", () => finish(() => reject(networkError())))
     if (request.body !== undefined) outgoing.write(request.body)
     outgoing.end()
@@ -568,6 +581,8 @@ export interface CorreoArgentinoClientOptions {
   retryBaseDelayMs?: number
   now?: () => number
   sleep?: (ms: number) => Promise<void>
+  /** Quien pidió la operación dejó de esperarla: corta lo que está en curso y no reintenta. */
+  signal?: AbortSignal
 }
 
 interface CachedToken {
@@ -576,7 +591,7 @@ interface CachedToken {
 }
 
 const tokenCache = new Map<string, CachedToken>()
-const tokenRequests = new Map<string, Promise<string>>()
+const tokenRequests = createSharedRequests<string>()
 
 /** Sólo para tests: descarta los tokens guardados en memoria. */
 export function resetCorreoArgentinoTokenCache() {
@@ -616,11 +631,13 @@ export function createCorreoArgentinoClient(options: CorreoArgentinoClientOption
         const retryable = error instanceof CorreoArgentinoError && error.retryable
         if (!retryable || attempt >= maxRetries) throw error
         await sleep(retryBaseDelayMs * 2 ** attempt)
+        options.signal?.throwIfAborted()
       }
     }
   }
 
-  async function rawSend(request: SendOptions, token: string | null): Promise<CorreoArgentinoHttpResponse> {
+  async function rawSend(request: SendOptions, token: string | null, signal = options.signal): Promise<CorreoArgentinoHttpResponse> {
+    signal?.throwIfAborted()
     const url = new URL(`${config.baseUrl}${request.path}`)
     for (const [key, value] of Object.entries(request.query ?? {})) url.searchParams.set(key, value)
     const headers: Record<string, string> = { Accept: "application/json" }
@@ -631,11 +648,11 @@ export function createCorreoArgentinoClient(options: CorreoArgentinoClientOption
       headers["Content-Type"] = "application/json"
       body = JSON.stringify(request.body)
     }
-    return transport({ method: request.method, url: url.toString(), headers, body, timeoutMs })
+    return transport({ method: request.method, url: url.toString(), headers, body, timeoutMs, ...(signal ? { signal } : {}) })
   }
 
-  async function fetchToken(): Promise<string> {
-    const response = await rawSend({ method: "POST", path: "/token", authenticated: false }, null)
+  async function fetchToken(signal: AbortSignal): Promise<string> {
+    const response = await rawSend({ method: "POST", path: "/token", authenticated: false }, null, signal)
     if (response.status < 200 || response.status >= 300) throw errorFromStatus(response.status, null)
     const parsed = parseJson(response.body)
     if (!isRecord(parsed) || typeof parsed.token !== "string" || parsed.token.split(".").length !== 3) {
@@ -649,11 +666,7 @@ export function createCorreoArgentinoClient(options: CorreoArgentinoClientOption
     const cached = tokenCache.get(cacheKey)
     if (!forceRefresh && cached && cached.expiresAt - TOKEN_REFRESH_MARGIN_MS > now()) return cached.value
     if (forceRefresh) tokenCache.delete(cacheKey)
-    const pending = tokenRequests.get(cacheKey)
-    if (pending) return pending
-    const request = fetchToken().finally(() => tokenRequests.delete(cacheKey))
-    tokenRequests.set(cacheKey, request)
-    return request
+    return tokenRequests.run(cacheKey, fetchToken, options.signal)
   }
 
   /**

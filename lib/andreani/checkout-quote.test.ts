@@ -176,6 +176,72 @@ test("la caché no reutiliza tarifas entre ambientes ni contratos", async () => 
   assert.equal(calls, 3)
 })
 
+test("vista previa y checkout no comparten caché, consultas en curso ni registro comercial", async () => {
+  resetAndreaniCheckoutQuoteStateForTests()
+  const request = { cpDestino: "3230", localidad: "Paso de los Libres", provincia: "Corrientes", items: [{ productId: 10, quantity: 1 }] }
+  let tariffs = 0
+  const recorded: string[] = []
+  const shared = {
+    env: qaQuoteEnvironment(),
+    getLocalities: async () => officialLocalityResponse,
+    loadItems: async () => [{ product: completeProduct, variant: null, quantity: 1, discountPercent: 0 }],
+    quoteTariff: async () => {
+      const total = String(++tariffs * 1000)
+      await new Promise<void>((resolve) => setImmediate(resolve))
+      return { pesoAforado: "1", tarifaSinIva: { seguroDistribucion: "0", distribucion: total, total }, tarifaConIva: { seguroDistribucion: "0", distribucion: total, total } }
+    },
+  }
+  const preview = () => quoteAndreaniCheckout(request, { ...shared, scope: "preview", recordQuote: async () => {} })
+  const checkout = (pricingContext?: string) => quoteAndreaniCheckout(request, { ...shared, pricingContext, recordQuote: async () => { recorded.push("commercial") } })
+
+  // Vista previa primero: el checkout hace su propia consulta y la registra.
+  assert.equal((await preview())[0].price, 1000)
+  assert.equal((await checkout())[0].price, 2000)
+  assert.deepEqual([tariffs, recorded.length], [2, 1])
+  // Cada alcance reutiliza lo suyo: la caché comercial conserva su eficiencia.
+  assert.equal((await preview())[0].price, 1000)
+  assert.equal((await checkout())[0].price, 2000)
+  assert.deepEqual([tariffs, recorded.length], [2, 1])
+
+  // Simultáneas, con varios clientes: una consulta por alcance.
+  resetAndreaniCheckoutQuoteStateForTests()
+  tariffs = 0
+  recorded.length = 0
+  await Promise.all([checkout(), preview(), checkout(), preview(), checkout()])
+  assert.deepEqual([tariffs, recorded.length], [2, 1])
+
+  // Cambió la bonificación o el catálogo: no se reutiliza el importe anterior.
+  await checkout("bonificación A")
+  await checkout("bonificación B")
+  await checkout("bonificación B")
+  assert.equal(tariffs, 4)
+})
+
+test("caché comercial: vence, y un error no queda guardado", async (t) => {
+  resetAndreaniCheckoutQuoteStateForTests()
+  t.mock.timers.enable({ apis: ["Date"], now: 1_800_000_000_000 })
+  const request = { cpDestino: "3230", localidad: "Paso de los Libres", provincia: "Corrientes", items: [{ productId: 10, quantity: 1 }] }
+  let calls = 0
+  let fail = true
+  const run = () => quoteAndreaniCheckout(request, {
+    env: qaQuoteEnvironment(), isDestinationCached: () => true, recordQuote: async () => {},
+    loadItems: async () => [{ product: completeProduct, variant: null, quantity: 1, discountPercent: 0 }],
+    quoteTariff: async () => {
+      calls += 1
+      if (fail) throw new AndreaniError("SERVICE_UNAVAILABLE", "caído")
+      return { pesoAforado: "1", tarifaSinIva: { seguroDistribucion: "0", distribucion: "1000", total: "1000" }, tarifaConIva: { seguroDistribucion: "0", distribucion: "1000", total: "1000" } }
+    },
+  })
+  await assert.rejects(run())
+  fail = false
+  await run()
+  await run()
+  assert.equal(calls, 2, "el reintento consulta de nuevo; después se reutiliza")
+  t.mock.timers.tick(60 * 60_000)
+  await run()
+  assert.equal(calls, 3)
+})
+
 test("checkout registra el response real y conserva el precio original", async () => {
   resetAndreaniCheckoutQuoteStateForTests()
   const recorded: Array<{ environment: string; request: { contrato: string; bultos: unknown[] }; response: { tarifaConIva: { total: string } } }> = []

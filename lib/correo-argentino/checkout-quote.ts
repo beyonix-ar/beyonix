@@ -9,6 +9,9 @@ import {
 } from "../andreani/checkout-quote.ts"
 import { AndreaniError } from "../andreani/client.ts"
 import type { AndreaniCheckoutQuoteRequest } from "../andreani/types.ts"
+import type { QuoteFailureReason } from "../shipping/quote-failure.ts"
+import { createSharedRequests } from "../async/shared-requests.ts"
+import { createAdminClient } from "../supabase/admin.ts"
 import { calculateCartTotals } from "../cart/cart-totals.ts"
 import type { CheckoutShippingQuoteOption, CheckoutShippingService } from "../cart/checkout-shipping.ts"
 import { getSiteSettings } from "../site-settings.ts"
@@ -72,22 +75,24 @@ export interface CorreoArgentinoCheckoutDependencies {
   getShippingQuoteSettings?: () => Promise<{ logisticsMarkupPercent: number }>
   getShippingSettings?: () => Promise<Partial<ShippingBonusSettings>>
   loadItems?: (request: AndreaniCheckoutQuoteRequest) => Promise<LoadedCheckoutQuoteItem[]>
-  quoteRates?: (input: CorreoArgentinoRateRequest) => Promise<CorreoArgentinoRateResponse>
-  getAgencies?: (provinceCode: string) => Promise<CorreoArgentinoAgency[]>
+  quoteRates?: (input: CorreoArgentinoRateRequest, signal: AbortSignal) => Promise<CorreoArgentinoRateResponse>
+  getAgencies?: (provinceCode: string, signal?: AbortSignal) => Promise<CorreoArgentinoAgency[]>
+  /** Quien cotiza dejó de esperar. Lo compartido con otros sigue hasta que nadie lo necesite. */
+  signal?: AbortSignal
   /** Sólo tests: constancia del laboratorio (por defecto, el archivo horneado en la imagen). */
   readLabAttestation?: LabAttestationReader
 }
 
 const providerCache = new Map<string, { expiresAt: number; data: RatesAndAgencies }>()
-const pendingProviderCalls = new Map<string, Promise<RatesAndAgencies>>()
+const pendingProviderCalls = createSharedRequests<RatesAndAgencies>()
 
 export function resetCorreoArgentinoCheckoutQuoteStateForTests() {
   providerCache.clear()
   pendingProviderCalls.clear()
 }
 
-function unavailable(message = CORREO_ARGENTINO_UNAVAILABLE_MESSAGE): never {
-  throw new CorreoArgentinoError("VALIDATION_ERROR", message)
+function unavailable(message = CORREO_ARGENTINO_UNAVAILABLE_MESSAGE, reason?: QuoteFailureReason): never {
+  throw new CorreoArgentinoError("VALIDATION_ERROR", message, { reason })
 }
 
 /** CPA "B1842ZAB" → "1842"; CP "2000" → "2000". */
@@ -137,15 +142,15 @@ export function correoArgentinoQuoteValidUntil(validTo: string | null, now: numb
 }
 
 function toValidationError(error: unknown): never {
-  if (error instanceof AndreaniError && error.code === "VALIDATION_ERROR") throw new CorreoArgentinoError("VALIDATION_ERROR", error.message)
-  if (error instanceof CorreoArgentinoPackagingError) throw new CorreoArgentinoError("VALIDATION_ERROR", error.message)
+  if (error instanceof AndreaniError && error.code === "VALIDATION_ERROR") throw new CorreoArgentinoError("VALIDATION_ERROR", error.message, { reason: error.reason ?? undefined })
+  if (error instanceof CorreoArgentinoPackagingError) throw new CorreoArgentinoError("VALIDATION_ERROR", error.message, { reason: error.code === "EMPTY_CART" ? "cart" : "packaging" })
   throw error
 }
 
 async function assertCorreoArgentinoEnabled(dependencies: CorreoArgentinoCheckoutDependencies, env: NodeJS.ProcessEnv) {
   const context = resolveCarrierAvailabilityContext(env, dependencies.readLabAttestation)
   const reason = getCarrierUnavailableReason("correo_argentino", context)
-  const settings = await (dependencies.getCarrierSettings ?? (() => getShippingCarriersSettings(context)))()
+  const settings = await (dependencies.getCarrierSettings ?? (() => getShippingCarriersSettings(context, createAdminClient({ signal: dependencies.signal }))))()
   if (reason || !settings.correoArgentino.enabled) {
     throw new CorreoArgentinoError("CONFIGURATION_ERROR", CORREO_ARGENTINO_DISABLED_MESSAGE)
   }
@@ -162,13 +167,13 @@ export interface PublicCheckoutCarriers {
  * queda como antes: sólo Andreani (fail closed para Correo Argentino).
  */
 export async function getPublicCheckoutCarriers(
-  dependencies: Pick<CorreoArgentinoCheckoutDependencies, "env" | "getCarrierSettings" | "readLabAttestation"> = {},
+  dependencies: Pick<CorreoArgentinoCheckoutDependencies, "env" | "getCarrierSettings" | "readLabAttestation" | "signal"> = {},
 ): Promise<PublicCheckoutCarriers> {
   const closed: PublicCheckoutCarriers = { primaryCarrier: "andreani", correoArgentino: false }
   const context = resolveCarrierAvailabilityContext(dependencies.env ?? process.env, dependencies.readLabAttestation)
   if (getCarrierUnavailableReason("correo_argentino", context)) return closed
   try {
-    const settings = await (dependencies.getCarrierSettings ?? (() => getShippingCarriersSettings(context)))()
+    const settings = await (dependencies.getCarrierSettings ?? (() => getShippingCarriersSettings(context, createAdminClient({ signal: dependencies.signal }))))()
     if (!settings.correoArgentino.enabled) return closed
     return { primaryCarrier: settings.primaryCarrier === "correo_argentino" ? "correo_argentino" : "andreani", correoArgentino: true }
   } catch {
@@ -198,12 +203,13 @@ export async function quoteCorreoArgentinoCheckout(
 
   // Recargo y bonificación se leen frescos y estrictos: una falla corta la
   // cotización en vez de firmar un precio con valores supuestos.
+  const { signal } = dependencies
   const [quoteSettings, shippingSettings, items] = await Promise.all([
-    (dependencies.getShippingQuoteSettings ?? getShippingQuoteSettings)(),
-    (dependencies.getShippingSettings ?? (async () => (await getSiteSettings({ fresh: true })).shipping))(),
-    (dependencies.loadItems ?? loadCheckoutItems)(request).catch(toValidationError),
+    (dependencies.getShippingQuoteSettings ?? (() => getShippingQuoteSettings(createAdminClient({ signal }))))(),
+    (dependencies.getShippingSettings ?? (async () => (await getSiteSettings({ fresh: true, admin: createAdminClient({ signal }) })).shipping))(),
+    (dependencies.loadItems ?? ((input: AndreaniCheckoutQuoteRequest) => loadCheckoutItems(input, createAdminClient({ signal }))))(request).catch(toValidationError),
   ])
-  if (items.length === 0) unavailable("El carrito no tiene datos suficientes para cotizar el envío.")
+  if (items.length === 0) unavailable("El carrito no tiene datos suficientes para cotizar el envío.", "cart")
   const markupBasisPoints = markupPercentToBasisPoints(quoteSettings.logisticsMarkupPercent)
 
   let singlePackage: CorreoArgentinoSinglePackage
@@ -212,14 +218,14 @@ export async function quoteCorreoArgentinoCheckout(
   } catch (error) {
     toValidationError(error)
   }
-  if (!(declaredValueOf(items) > 0)) unavailable("El carrito no tiene datos suficientes para cotizar el envío.")
+  if (!(declaredValueOf(items) > 0)) unavailable("El carrito no tiene datos suficientes para cotizar el envío.", "cart")
   const productsTotal = calculateCartTotals(
     items.map((item) => ({ product: { id: item.product.id, precio: item.product.precio }, quantity: item.quantity })),
   ).productsTotal
 
-  const client = dependencies.quoteRates && dependencies.getAgencies ? null : createCorreoArgentinoClient({ env })
-  const quoteRates = dependencies.quoteRates ?? ((input: CorreoArgentinoRateRequest) => client!.quoteRates(input))
-  const getAgencies = dependencies.getAgencies ?? ((code: string) => client!.getAgencies({ provinceCode: code, service: "pickup_availability" }))
+  const quoteRates = dependencies.quoteRates ?? ((input: CorreoArgentinoRateRequest, shared: AbortSignal) => createCorreoArgentinoClient({ env, signal: shared }).quoteRates(input))
+  const getAgencies = dependencies.getAgencies ??
+    ((code: string, shared?: AbortSignal) => createCorreoArgentinoClient({ env, signal: shared }).getAgencies({ provinceCode: code, service: "pickup_availability" }))
 
   const rateRequest: CorreoArgentinoRateRequest = {
     postalCodeOrigin: origin,
@@ -233,15 +239,11 @@ export async function quoteCorreoArgentinoCheckout(
   if (cached && cached.expiresAt > now()) {
     providerData = cached.data
   } else {
-    let pending = pendingProviderCalls.get(key)
-    if (!pending) {
-      pending = Promise.all([quoteRates(rateRequest), getAgencies(provinceCode).catch(() => [] as CorreoArgentinoAgency[])])
-        .then(([rates, agencies]) => ({ rates, agencies }))
-        .finally(() => pendingProviderCalls.delete(key))
-      pendingProviderCalls.set(key, pending)
-    }
     try {
-      providerData = await pending
+      providerData = await pendingProviderCalls.run(key, async (shared) => {
+        const [rates, agencies] = await Promise.all([quoteRates(rateRequest, shared), getAgencies(provinceCode, shared).catch(() => [] as CorreoArgentinoAgency[])])
+        return { rates, agencies }
+      }, signal)
     } catch (error) {
       // 400/404/422: destino o paquete no admitido por MiCorreo.
       if (error instanceof CorreoArgentinoError && error.status !== null && [400, 404, 422].includes(error.status)) unavailable()

@@ -1,6 +1,7 @@
 import "server-only"
 
 import type { GeoPoint } from "../andreani/branch-distance.ts"
+import { createSharedRequests } from "../async/shared-requests.ts"
 
 /**
  * Geocodificación server-side vía Nominatim (OpenStreetMap) del domicilio del
@@ -38,10 +39,11 @@ interface TimedGeocodeEntry {
 
 interface GeocodeDependencies {
   fetchImpl?: typeof fetch
+  signal?: AbortSignal
 }
 
 const geocodeCache = new Map<string, TimedGeocodeEntry>()
-const geocodePending = new Map<string, Promise<GeoPoint | null>>()
+const geocodePending = createSharedRequests<GeoPoint | null>()
 
 let outboundQueue: Promise<void> = Promise.resolve()
 let lastRequestAt = 0
@@ -49,21 +51,25 @@ let lastRequestAt = 0
 function throttledFetch(
   url: string,
   fetchImpl: typeof fetch,
+  signal: AbortSignal,
 ): Promise<Response> {
   const scheduled = outboundQueue.then(async () => {
+    // Cancelada mientras esperaba turno: no consume el espaciado de las demás.
+    if (signal.aborted) return
     const wait = Math.max(0, MIN_REQUEST_SPACING_MS - (Date.now() - lastRequestAt))
     if (wait > 0) await new Promise((resolve) => setTimeout(resolve, wait))
     lastRequestAt = Date.now()
   })
   outboundQueue = scheduled
   return scheduled.then(() => {
+    signal.throwIfAborted()
     const siteUrl = process.env.NEXT_PUBLIC_SITE_URL?.trim()
     return fetchImpl(url, {
       headers: {
         "User-Agent": `BEYONIX-ecommerce/1.0 (${siteUrl || "contacto no configurado"})`,
         Accept: "application/json",
       },
-      signal: AbortSignal.timeout(GEOCODE_TIMEOUT_MS),
+      signal: AbortSignal.any([AbortSignal.timeout(GEOCODE_TIMEOUT_MS), signal]),
     })
   })
 }
@@ -82,6 +88,7 @@ function buildQuery(input: GeocodeAddressInput) {
 async function performGeocode(
   query: string,
   fetchImpl: typeof fetch,
+  signal: AbortSignal,
 ): Promise<GeoPoint | null> {
   try {
     const url = `${NOMINATIM_BASE_URL}/search?${new URLSearchParams({
@@ -90,7 +97,7 @@ async function performGeocode(
       limit: "1",
       countrycodes: "ar",
     })}`
-    const response = await throttledFetch(url, fetchImpl)
+    const response = await throttledFetch(url, fetchImpl, signal)
     if (!response.ok) return null
     const payload = (await response.json()) as unknown
     if (!Array.isArray(payload) || payload.length === 0) return null
@@ -100,6 +107,8 @@ async function performGeocode(
     if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null
     return { lat, lng }
   } catch {
+    // Cancelada: no se guarda como "sin resultado".
+    signal.throwIfAborted()
     // Timeout, error de red o respuesta inesperada: se trata igual que "sin
     // resultado" -- nunca se propaga como error fatal del checkout.
     return null
@@ -128,24 +137,14 @@ export async function geocodeCustomerAddress(
   const cached = geocodeCache.get(cacheKey)
   if (cached && cached.expiresAt > Date.now()) return cached.data
 
-  const pending = geocodePending.get(cacheKey)
-  if (pending) return pending
-
-  const request = (async () => {
-    let point = await performGeocode(preciseQuery, fetchImpl)
+  return geocodePending.run(cacheKey, async (signal) => {
+    let point = await performGeocode(preciseQuery, fetchImpl, signal)
     if (!point && preciseQuery !== fallbackQuery) {
-      point = await performGeocode(fallbackQuery, fetchImpl)
+      point = await performGeocode(fallbackQuery, fetchImpl, signal)
     }
     geocodeCache.set(cacheKey, { data: point, expiresAt: Date.now() + GEOCODE_CACHE_TTL_MS })
     return point
-  })()
-
-  geocodePending.set(cacheKey, request)
-  try {
-    return await request
-  } finally {
-    if (geocodePending.get(cacheKey) === request) geocodePending.delete(cacheKey)
-  }
+  }, dependencies.signal)
 }
 
 export function resetNominatimGeocodeCacheForTests() {

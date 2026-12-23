@@ -10,6 +10,7 @@ import { runCooperatively } from "@/lib/packing/solver"
 import type { CarrierLimits, PackingAlternative, PackingConfig, PackingItemInput, PackingNotice, PackingPlan, WeightMeasurement } from "@/lib/packing/types"
 import { CORREO_ARGENTINO_PACKAGE_LIMITS } from "../packaging"
 import { EMPTY_POLICY, quoteCorreoSimulation } from "./engine"
+import { coverageNotice, quoteEvidence } from "./evidence"
 import { effectiveLimits, isValidVolumetricDivisor, roundBillableWeight, volumetricWeightGrams } from "./parcel"
 import { parseQuoteRequest, parseUuid, type QuoteRequest } from "./request"
 import { argentinaToday, lineName, loadCatalogLines, loadSettings, loadTariff, NO_STORE, type SupabaseAdmin } from "./server"
@@ -63,8 +64,13 @@ function quoteAlternative(alternative: PackingAlternative, partial: boolean, ite
     policy: { ...EMPTY_POLICY },
     quoteDate: argentinaToday(),
   })
-  if (result.status !== "quoted" || !result.price) return unavailable(result.errors[0]?.message ?? "La tarifa no cubre este paquete.")
-  return { status: "quoted", carrierCostCents: result.price.carrierCostCents, zoneName: result.zone?.name ?? null, eta: result.eta, message: null }
+  if (result.status !== "quoted" || !result.price) return { ...unavailable(coverageNotice(result) ?? result.errors[0]?.message ?? "La tarifa no cubre este paquete."), zoneName: result.zone?.name ?? null }
+  const rate = context.tariff.document.rates.find((item) => item.id === result.rateRuleId)
+  return {
+    status: "quoted", carrierCostCents: result.price.carrierCostCents, zoneName: result.zone?.name ?? null, eta: result.eta, message: null,
+    detail: rate ? { rateId: rate.id, minWeightG: rate.minWeightG, maxWeightG: rate.maxWeightG } : null,
+    evidence: quoteEvidence(context.tariff.document, context.request.destination, result),
+  }
 }
 
 function billingOf(alternative: PackingAlternative, tariff: TariffVersionRow | null): AlternativeLogistics["billing"] {
@@ -115,7 +121,7 @@ export async function runPacking(admin: SupabaseAdmin, request: PackingApiReques
     const shipment = toPhysicalShipment(alternative)
     return [alternative.id, {
       shipment, miCorreo: toMiCorreoPackage(shipment), billing: billingOf(alternative, context.tariff), quote: quoteAlternative(alternative, plan.partial, quoteItems, context),
-      experimental: plan.partial || alternative.assessment.level !== "confirmed" || alternative.packages.some((pack) => pack.packagingWeightSource === "local" || (pack.container !== "own_packaging" && pack.packagingWeightSource !== "measured")),
+      experimental: context.tariff?.status === "draft" || plan.partial || alternative.assessment.level !== "confirmed" || alternative.packages.some((pack) => pack.packagingWeightSource === "local" || (pack.container !== "own_packaging" && pack.packagingWeightSource !== "measured")),
     }]
   }))
   const cheapest = cheapestRecommendation(plan, logistics, context.tariff?.status === "published" && context.tariff.verifiedOn !== null)

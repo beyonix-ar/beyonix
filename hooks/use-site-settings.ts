@@ -21,6 +21,7 @@ import {
   type FinancedPricePolicy,
 } from "@/lib/pricing/financed-price-policy"
 import type { PublicLocalDeliverySettings } from "@/lib/shipping/local-delivery"
+import type { PublicShippingExperience } from "@/lib/shipping/multicarrier/storefront"
 
 interface SiteSettingsResponse {
   settings?: {
@@ -33,6 +34,7 @@ interface SiteSettingsResponse {
     financedPricePolicy?: FinancedPricePolicy
     localDelivery?: PublicLocalDeliverySettings
     checkoutCarriers?: PublicCheckoutCarriers
+    shippingExperience?: PublicShippingExperience
   }
 }
 
@@ -152,6 +154,8 @@ export function useSiteSettings() {
   // Envío BEYONIX: sin configuración leída no se ofrece (el servidor revalida igual).
   const [localDelivery, setLocalDelivery] = useState<PublicLocalDeliverySettings | null>(null)
   const [checkoutCarriers, setCheckoutCarriers] = useState<PublicCheckoutCarriers>(ANDREANI_ONLY_CHECKOUT_CARRIERS)
+  // Selector multitransporte: null mientras sus banderas estén apagadas.
+  const [shippingExperience, setShippingExperience] = useState<PublicShippingExperience | null>(null)
 
   useEffect(() => {
     let active = true
@@ -179,7 +183,9 @@ export function useSiteSettings() {
           ? data.settings.financedPricePolicy
           : DEFAULT_FINANCED_PRICE_POLICY,
       )
-      setLocalDelivery(data.settings?.localDelivery ?? null)
+      const experience = data.settings?.shippingExperience ?? null
+      setShippingExperience(experience)
+      setLocalDelivery(experience?.localSuspended ? null : data.settings?.localDelivery ?? null)
       setCheckoutCarriers((current) => {
         const next = normalizePublicCheckoutCarriers(data.settings?.checkoutCarriers)
         return current.primaryCarrier === next.primaryCarrier && current.correoArgentino === next.correoArgentino ? current : next
@@ -199,6 +205,7 @@ export function useSiteSettings() {
         setPricing(DEFAULT_PRICING_SETTINGS)
         setInterestFreeOffer(null)
         setLocalDelivery(null)
+        setShippingExperience(null)
         setCheckoutCarriers(ANDREANI_ONLY_CHECKOUT_CARRIERS)
       })
       .finally(() => {
@@ -222,5 +229,6 @@ export function useSiteSettings() {
     financedPricePolicy,
     localDelivery,
     checkoutCarriers,
+    shippingExperience,
   }
 }

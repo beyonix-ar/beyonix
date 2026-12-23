@@ -22,9 +22,8 @@ import {
 } from "./checkout-quote.ts"
 import { loadCurrentMeasuredParcels, shipmentPackagesFromParcels } from "./order-parcels.ts"
 import {
-  DEFAULT_ANDREANI_COMMERCIAL_SETTINGS,
-  getAndreaniCommercialSettings,
-  type AndreaniCommercialSettings,
+  getAndreaniOperationsSettings,
+  type AndreaniOperationsSettings,
 } from "../site-settings.ts"
 import {
   parseArgentineStreetAddress,
@@ -50,7 +49,7 @@ import type {
   AndreaniCreateShipmentResponse,
   AndreaniEnvironment,
 } from "./types.ts"
-import { ANDREANI_PROVIDER_DISABLED_MESSAGE, isAndreaniPreShipmentRejected } from "./types.ts"
+import { ANDREANI_OPERATIONS_SUSPENDED_MESSAGE, isAndreaniPreShipmentRejected } from "./types.ts"
 
 type AdminClient = ReturnType<typeof createAdminClient>
 
@@ -198,7 +197,7 @@ interface AndreaniShipmentCreationDependencies {
   crearOrdenEnvio?: typeof crearOrdenEnvio
   logAttemptError?: (context: AndreaniShipmentAttemptErrorContext) => void
   /** Sólo para tests: evita depender de site_settings real en la base. */
-  getAndreaniCommercialSettings?: () => Promise<AndreaniCommercialSettings>
+  getAndreaniOperationsSettings?: () => Promise<AndreaniOperationsSettings>
   /**
    * Unidades por renglón (order_item_id -> unidades) que realmente salen, p. ej.
    * después de una diferencia de pickeo. Sin mapa se declara lo vendido.
@@ -841,17 +840,13 @@ export async function createAndreaniShipmentForOrder(
     }
   }
 
-  // Sólo bloquea CREAR un envío nuevo -- un pedido que ya tiene
-  // andreani_envio_id se reutiliza arriba sin pasar por acá, y el tracking de
-  // ese envío (order-tracking-sync.ts) nunca consulta este flag.
-  const getCommercialSettings =
-    dependencies.getAndreaniCommercialSettings ??
-    getAndreaniCommercialSettings
-  const commercialSettings = await getCommercialSettings().catch(
-    () => DEFAULT_ANDREANI_COMMERCIAL_SETTINGS,
-  )
-  if (!commercialSettings.enabled) {
-    throw new AndreaniError("PROVIDER_DISABLED", ANDREANI_PROVIDER_DISABLED_MESSAGE)
+  // La venta de Andreani (andreani_commercial) no participa: un pedido ya
+  // vendido se despacha aunque hoy no se acepten compras nuevas. Sólo frena la
+  // suspensión operativa, que la base vuelve a exigir al reclamar la creación.
+  const operations = await (dependencies.getAndreaniOperationsSettings ?? getAndreaniOperationsSettings)()
+    .catch(() => ({ suspended: true }))
+  if (operations.suspended) {
+    throw new AndreaniError("PROVIDER_DISABLED", ANDREANI_OPERATIONS_SUSPENDED_MESSAGE)
   }
 
   assertShipmentEligibleOrder(order)
@@ -899,6 +894,11 @@ export async function createAndreaniShipmentForOrder(
         estado: refreshed.andreani_estado ?? "",
       }
     }
+
+    // La base también rechaza el reclamo si la operación se suspendió después de la lectura de arriba.
+    const latest = await (dependencies.getAndreaniOperationsSettings ?? getAndreaniOperationsSettings)()
+      .catch(() => ({ suspended: true }))
+    if (latest.suspended) throw new AndreaniError("PROVIDER_DISABLED", ANDREANI_OPERATIONS_SUSPENDED_MESSAGE)
 
     throw new AndreaniError("REQUEST_FAILED", CREATION_IN_PROGRESS_MESSAGE)
   }

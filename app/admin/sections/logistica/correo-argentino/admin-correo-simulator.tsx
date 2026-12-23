@@ -6,8 +6,9 @@ import { ArrowLeft } from "lucide-react"
 
 import { AdminPageHeader, AdminSkeleton } from "@/app/admin/components/admin-controls"
 import type { OverviewResponse } from "@/lib/correo-argentino/simulator/api-types"
-import { adminJson, errorMessage, RequestError, SIM_API } from "./correo-sim-client"
+import { adminJson, defaultTariffId, errorMessage, RequestError, SIM_API } from "./correo-sim-client"
 import { CalibrationTab } from "./calibration-tab"
+import { EvidencePanel } from "./evidence-panel"
 import { PackagingTab } from "./packaging-tab"
 import { SettingsTab } from "./settings-tab"
 import { SimulationNotice } from "./sim-ui"
@@ -53,6 +54,8 @@ function CorreoSimulatorShell() {
   const [loadError, setLoadError] = useState("")
   const [forbidden, setForbidden] = useState(false)
   const [selectedId, setSelectedId] = useState<string | null>(null)
+  // Tarifa recién generada o corregida: las pestañas de cálculo pasan a usarla sin perder lo cargado.
+  const [readyTariff, setReadyTariff] = useState<{ id: string; at: number } | null>(null)
   const tabRefs = useRef<Array<HTMLButtonElement | null>>([])
 
   const refresh = useCallback(async () => {
@@ -60,7 +63,7 @@ function CorreoSimulatorShell() {
       const data = await adminJson<OverviewResponse>(SIM_API)
       setOverview(data)
       setLoadError("")
-      setSelectedId((current) => current ?? data.settings.activeTariffVersionId ?? data.tariffs[0]?.id ?? null)
+      setSelectedId((current) => current ?? defaultTariffId(data))
     } catch (cause) {
       if (cause instanceof RequestError && (cause.status === 401 || cause.status === 403)) setForbidden(true)
       else setLoadError(errorMessage(cause, "No se pudo cargar el simulador."))
@@ -85,6 +88,18 @@ function CorreoSimulatorShell() {
   const selectTariff = (id: string | null) => {
     if (id === selectedId) return
     guard(() => setSelectedId(id))
+  }
+
+  // Sólo se llama sin cambios pendientes: la abre `guard` o una pestaña que no edita el borrador.
+  const tariffReady = async (id: string) => {
+    await refresh()
+    setReadyTariff((current) => ({ id, at: (current?.at ?? 0) + 1 }))
+    if (id === selectedId) editor.reload()
+    else setSelectedId(id)
+  }
+  const evidenceSaved = async () => {
+    await refresh()
+    if (!editor.dirty) editor.reload()
   }
 
   const goToTab = (next: SimTab) => {
@@ -144,26 +159,29 @@ function CorreoSimulatorShell() {
             {!overview ? (
               loadError ? null : <AdminSkeleton rows={6} />
             ) : tab === "resumen" ? (
-              <SummaryTab overview={overview} onNavigate={goToTab} />
+              <SummaryTab overview={overview} onNavigate={goToTab} onReady={tariffReady} onChanged={refresh} />
             ) : tab === "tarifas" ? (
-              <TariffsTab overview={overview} editor={editor} selectedId={selectedId} onSelect={selectTariff} onChanged={refresh} />
+              <TariffsTab overview={overview} editor={editor} selectedId={selectedId} onSelect={selectTariff} onChanged={refresh} onReady={tariffReady} onNavigate={goToTab} />
             ) : tab === "zonas" ? (
               <ZonesTab editor={editor} />
             ) : tab === "embalaje" ? (
               <PackagingTab editor={editor} />
             ) : tab === "simulador" || tab === "automatico" ? null : tab === "calibracion" ? (
-              <CalibrationTab overview={overview} onChanged={refresh} />
+              <>
+                <EvidencePanel overview={overview} editor={editor} onSelect={selectTariff} onSaved={evidenceSaved} onReady={tariffReady} />
+                <CalibrationTab overview={overview} onChanged={refresh} />
+              </>
             ) : (
               <SettingsTab overview={overview} onSaved={refresh} />
             )}
             {overview && packingMounted ? (
               <div hidden={tab !== "automatico"}>
-                <Suspense fallback={<AdminSkeleton rows={6} />}><PackingTab overview={overview} /></Suspense>
+                <Suspense fallback={<AdminSkeleton rows={6} />}><PackingTab overview={overview} readyTariff={readyTariff} onEvidenceSaved={evidenceSaved} /></Suspense>
               </div>
             ) : null}
             {overview && (simulatorMounted || tab === "simulador") ? (
               <div hidden={tab !== "simulador"}>
-                <SimulatorTab overview={overview} onSaved={refresh} />
+                <SimulatorTab overview={overview} onSaved={refresh} readyTariff={readyTariff} onEvidenceSaved={evidenceSaved} />
               </div>
             ) : null}
           </div>

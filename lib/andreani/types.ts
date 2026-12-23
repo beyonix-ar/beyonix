@@ -6,12 +6,15 @@ export const ANDREANI_DESTINATION_UNAVAILABLE_MESSAGE =
 /**
  * Andreani ESTÁ configurado (credenciales, contratos) pero un admin lo
  * desactivó comercialmente desde site_settings ("andreani_commercial"). Sólo
- * bloquea cotizar y crear envíos NUEVOS -- nunca tracking/etiquetas de
- * envíos ya creados, que siguen leyendo credenciales y ambiente histórico
- * del pedido, no este flag.
+ * bloquea vender (cotizar y confirmar compras nuevas) -- nunca la operación de
+ * los pedidos ya vendidos: creación, tracking, etiquetas y cancelaciones.
  */
 export const ANDREANI_PROVIDER_DISABLED_MESSAGE =
   "El envío por Andreani no está disponible por el momento."
+
+/** Suspensión operativa ("andreani_operations"): mensaje para Admin y Despachos. */
+export const ANDREANI_OPERATIONS_SUSPENDED_MESSAGE =
+  "La creación de envíos Andreani está suspendida. Se reactiva en Configuración → Andreani."
 
 export type AndreaniErrorCode =
   | "CONFIGURATION_ERROR"

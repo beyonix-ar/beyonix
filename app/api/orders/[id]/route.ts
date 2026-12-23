@@ -2,6 +2,7 @@ import { NextResponse } from "next/server"
 
 import { createAdminClient } from "@/lib/supabase/admin"
 import { createClient } from "@/lib/supabase/server"
+import { localDeliveryEstimates } from "@/lib/shipping/multicarrier/storefront"
 import { toCustomerSafeOrderAuditEvents } from "@/lib/orders/customer-order-audit-view"
 import { toCustomerOrderDto } from "@/lib/orders/customer-order-dto"
 import { attachDispatchCutoff } from "@/lib/orders/dispatch-cutoff-server"
@@ -91,10 +92,13 @@ export async function GET(
     )
   }
 
+  const estimate = (await localDeliveryEstimates([withReservation])).get(withReservation.id)
+
   // DTO del cliente: sólo campos del allowlist (precio final del envío, nunca
   // su desglose interno). Auditoría Andreani Parte 4/4: mismo motivo que
   // /api/orders -- ver lib/orders/customer-order-audit-view.ts.
   const safeOrder = toCustomerOrderDto(withReservation, {
+    ...(estimate ? { local_delivery_estimate: estimate } : {}),
     order_audit_events: toCustomerSafeOrderAuditEvents(withReservation.order_audit_events),
   })
 

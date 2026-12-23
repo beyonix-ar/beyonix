@@ -16,7 +16,7 @@ import {
 } from "./order-shipment.ts"
 
 function createAndreaniShipmentForOrder(admin: Parameters<typeof actualcreateAndreaniShipmentForOrder>[0], orderId: number, dependencies: Parameters<typeof actualcreateAndreaniShipmentForOrder>[2] = {}) {
-  return actualcreateAndreaniShipmentForOrder(admin, orderId, { getAndreaniCommercialSettings: async () => ({ enabled: true }), ...dependencies })
+  return actualcreateAndreaniShipmentForOrder(admin, orderId, { getAndreaniOperationsSettings: async () => ({ suspended: false }), ...dependencies })
 }
 
 function qaEnv(overrides: Partial<NodeJS.ProcessEnv> = {}): NodeJS.ProcessEnv {
@@ -711,14 +711,14 @@ test("reutiliza el envío existente sin volver a llamar a Andreani", async () =>
   assert.equal(admin.claimCalls.length, 0)
 })
 
-test("Andreani desactivado comercialmente bloquea crear un envío nuevo sin consumir un claim", async () => {
+test("la suspensión operativa de Andreani bloquea crear un envío nuevo sin consumir un claim", async () => {
   const admin = createFakeAdmin(singleItemTables())
 
   await assert.rejects(
     () =>
       createAndreaniShipmentForOrder(admin as never, 42, {
         env: qaEnv(),
-        getAndreaniCommercialSettings: async () => ({ enabled: false }),
+        getAndreaniOperationsSettings: async () => ({ suspended: true }),
         crearOrdenEnvio: async () => {
           throw new Error("no debería llamarse")
         },
@@ -729,14 +729,33 @@ test("Andreani desactivado comercialmente bloquea crear un envío nuevo sin cons
   assert.equal(admin.claimCalls.length, 0)
 })
 
-test("Andreani desactivado comercialmente NO bloquea reutilizar un envío ya creado", async () => {
+test("suspendida entre la lectura y el reclamo: informa la suspensión, no 'en proceso', y no llama a Andreani", async () => {
+  const base = createFakeAdmin(singleItemTables())
+  const admin = { ...base, from: base.from.bind(base), rpc: async () => ({ data: null, error: null }) }
+  let reads = 0
+  await assert.rejects(
+    () => createAndreaniShipmentForOrder(admin as never, 42, {
+      env: qaEnv(),
+      getAndreaniOperationsSettings: async () => ({ suspended: (reads += 1) > 1 }),
+      crearOrdenEnvio: async () => { throw new Error("no debería llamarse") },
+    }),
+    (error: unknown) => error instanceof AndreaniError && error.code === "PROVIDER_DISABLED" && /suspendida/.test(error.message),
+  )
+})
+
+test("dejar de vender Andreani no participa de la creación: sólo se consulta la suspensión operativa", async () => {
+  const source = readFileSync("lib/andreani/order-shipment.ts", "utf8") + readFileSync("lib/andreani/claim-shipments.ts", "utf8")
+  assert.doesNotMatch(source, /getAndreaniCommercialSettings/)
+})
+
+test("la suspensión operativa NO bloquea reutilizar un envío ya creado", async () => {
   const admin = createFakeAdmin(
     singleItemTables({ andreani_envio_id: "API-EXISTENTE", andreani_tracking: "TRK-1" }),
   )
 
   const result = await createAndreaniShipmentForOrder(admin as never, 42, {
     env: qaEnv(),
-    getAndreaniCommercialSettings: async () => ({ enabled: false }),
+    getAndreaniOperationsSettings: async () => ({ suspended: true }),
   })
 
   assert.equal(result.status, "reused")

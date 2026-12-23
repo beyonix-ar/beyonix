@@ -4,6 +4,7 @@ import {
   LOCAL_DELIVERY_RESERVATION_DAYS_MIN,
   normalizeLocalDeliveryReservationDays,
 } from "./local-delivery-outcome.ts"
+import { normalizeArgentineLocationKey, normalizeArgentineProvinceKey } from "../validation/account-fields.ts"
 
 /**
  * Envío BEYONIX: entrega local propia, elegible por código postal.
@@ -12,8 +13,9 @@ import {
  * Admin, para que el importe que ve el cliente y el que valida el pedido
  * salgan siempre del mismo cálculo:
  *
- * - Elegibilidad: SÓLO el código postal configurado (nunca el nombre de la
- *   ciudad).
+ * - Elegibilidad: Rosario (Santa Fe) y, dentro de ella, sólo los códigos
+ *   postales que Admin habilitó. Provincia, localidad y CP se exigen juntos: un
+ *   CP habilitado con otra localidad o provincia no alcanza.
  * - Importe al cliente: `customerPrice` si el subtotal de productos (después
  *   de descuentos de producto, antes de transferencia, cupones y saldo a
  *   favor) no llega a `freeThreshold`; $0 desde el umbral.
@@ -190,6 +192,35 @@ export function isLocalDeliveryPostalCodeEligible(
   return settings.enabled && code !== null && settings.postalCodes.includes(code)
 }
 
+/** Destino del checkout. El CP admite CPA ("S2000ABC" equivale a 2000). */
+export interface LocalDeliveryDestination {
+  provincia?: string | null
+  localidad?: string | null
+  cpDestino?: string | null
+}
+
+/** La cadetería propia trabaja exclusivamente en Rosario, Santa Fe. */
+export const LOCAL_DELIVERY_TERRITORY = { provincia: "Santa Fe", localidad: "Rosario" } as const
+const TERRITORY_PROVINCE_KEY = normalizeArgentineProvinceKey(LOCAL_DELIVERY_TERRITORY.provincia)
+const TERRITORY_LOCALITY_KEY = normalizeArgentineLocationKey(LOCAL_DELIVERY_TERRITORY.localidad)
+
+export function isLocalDeliveryTerritory({ provincia, localidad, cpDestino }: LocalDeliveryDestination) {
+  // Un CPA trae la letra de la provincia: si contradice a la elegida, no es Rosario.
+  const letter = /^\s*([A-Za-z])\s*\d/.exec(cpDestino ?? "")?.[1].toUpperCase()
+  return normalizeArgentineProvinceKey(provincia ?? "") === TERRITORY_PROVINCE_KEY &&
+    normalizeArgentineLocationKey(localidad ?? "") === TERRITORY_LOCALITY_KEY &&
+    (letter === undefined || letter === "S")
+}
+
+/** Cotización para un destino real: territorio + CP habilitado. Es la que deben usar checkout, cotización y pedidos. */
+export function quoteLocalDeliveryForDestination(
+  settings: PublicLocalDeliverySettings,
+  destination: LocalDeliveryDestination,
+  productsTotal: number,
+): LocalDeliveryQuote | null {
+  return isLocalDeliveryTerritory(destination) ? quoteLocalDelivery(settings, destination.cpDestino, productsTotal) : null
+}
+
 /**
  * Importe del envío para el cliente. Recibe sólo el subtotal de productos:
  * transferencia, cupones y saldo a favor son formas de pago o descuentos
@@ -208,7 +239,7 @@ export interface LocalDeliveryQuote {
   freeShipping: boolean
 }
 
-/** `null` cuando la modalidad no se ofrece para ese CP (desactivada o no habilitado). */
+/** Precio por CP, sin validar el territorio (ver quoteLocalDeliveryForDestination). `null` si está desactivada o el CP no está habilitado. */
 export function quoteLocalDelivery(
   settings: PublicLocalDeliverySettings,
   postalCode: unknown,

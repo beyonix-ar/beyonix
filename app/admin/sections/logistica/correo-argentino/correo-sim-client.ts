@@ -1,4 +1,6 @@
 import { adminJson, RequestError } from "@/app/admin/sections/facturacion-manual/manual-invoice-client"
+import type { OverviewResponse } from "@/lib/correo-argentino/simulator/api-types"
+import { normalizePostalCode } from "@/lib/correo-argentino/simulator/zones"
 import { parseMoneyAmount } from "@/lib/customer-credit"
 
 export const SIM_API = "/api/admin/logistics/correo-argentino-simulator"
@@ -7,6 +9,19 @@ export { adminJson, RequestError }
 
 /** Claves de idempotencia: única fuente en lib/correo-argentino/simulator/ids.ts (UUID v4, también en HTTP local). */
 export { newIdempotencyKey } from "@/lib/correo-argentino/simulator/ids"
+
+/** Tarifa con la que arrancan las pantallas: la vigente, la generada más reciente o la última modificada. */
+export function defaultTariffId({ settings, tariffs }: OverviewResponse): string | null {
+  const usable = tariffs.filter((tariff) => tariff.status !== "archived")
+  return settings.activeTariffVersionId ?? (usable.find((tariff) => tariff.automatic) ?? usable[0] ?? tariffs[0])?.id ?? null
+}
+
+/** Provincia de un código postal que la tarifa asigna expresamente; null si no está o es ambiguo. */
+export function provinceFromTariff({ tariffs }: OverviewResponse, tariffId: string, postalCode: string): string | null {
+  const postal = normalizePostalCode(postalCode)
+  const found = new Set(postal ? tariffs.find((tariff) => tariff.id === tariffId)?.postalCodes.filter((item) => item.postalCode === postal.postalCode).map((item) => item.provinceCode) : [])
+  return found.size === 1 ? [...found][0] : null
+}
 
 export function errorMessage(error: unknown, fallback: string) {
   return error instanceof Error && error.message ? error.message : fallback

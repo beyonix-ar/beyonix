@@ -5,7 +5,8 @@ import {
   resolveAndreaniReferenceEnvironment,
 } from "@/lib/andreani/client"
 import { quoteAndreaniCheckout } from "@/lib/andreani/checkout-quote"
-import { createCheckoutShippingQuoteToken } from "@/lib/cart/checkout-shipping"
+import { toPublicAndreaniOptions } from "@/lib/shipping/multicarrier/public-options"
+import { filterEnabledModalities } from "@/lib/shipping/multicarrier/storefront"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 0
@@ -17,31 +18,11 @@ const NO_STORE_HEADERS = {
 export async function POST(request: Request) {
   try {
     const payload = await request.json()
-    const quotedOptions = await quoteAndreaniCheckout(payload)
+    const quotedOptions = await filterEnabledModalities("andreani", await quoteAndreaniCheckout(payload))
     // Al navegador sólo viajan los campos públicos de cada opción (lista
     // blanca): la tarifa del proveedor, el recargo y la estimación de bultos
     // quedan dentro del token cifrado.
-    const options = quotedOptions.map((option) => {
-      const tokenOption = {
-        type: option.type,
-        price: option.price,
-        costCharged: option.costCharged,
-        pricing: option.pricing,
-        estimate: option.estimate,
-      }
-      const branches = option.type === "sucursal" ? option.branches?.map((branch) => ({
-        ...branch,
-        quoteToken: createCheckoutShippingQuoteToken({ ...payload, sucursalId: branch.id }, tokenOption),
-      })) : undefined
-      return {
-        type: option.type,
-        price: option.price,
-        costCharged: option.costCharged,
-        branches,
-        quoteToken: option.type === "sucursal" ? branches?.[0]?.quoteToken :
-          createCheckoutShippingQuoteToken({ ...payload, sucursalId: null }, tokenOption),
-      }
-    })
+    const options = toPublicAndreaniOptions(payload, quotedOptions)
     const environment = resolveAndreaniReferenceEnvironment()
 
     return NextResponse.json(

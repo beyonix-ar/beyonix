@@ -222,7 +222,7 @@ export function KeyValue({ label, value, help }: { label: string; value: ReactNo
     <div className="min-w-0">
       <p className="text-10px font-black uppercase tracking-wider text-white/50">{label}</p>
       <p className="mt-1 text-sm font-bold tabular-nums text-white">{value}</p>
-      {help ? <p className="mt-0.5 text-xs text-white/45">{help}</p> : null}
+      {help ? <p className="mt-0.5 text-xs text-white/60">{help}</p> : null}
     </div>
   )
 }

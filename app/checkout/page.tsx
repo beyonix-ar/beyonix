@@ -212,10 +212,15 @@ import {
   type CorreoArgentinoQuoteRawOption,
 } from "@/lib/andreani/checkout-quote-client"
 import {
+  CHECKOUT_SERVICE_LABELS,
   mapCorreoArgentinoCheckoutOptions,
   type CarrierCheckoutBranch,
 } from "@/lib/shipping/carrier-checkout-options"
 import { CarrierBranchList } from "@/components/checkout/carrier-branch-list"
+import { anchorPromise, readClocks, useSameDayNote, type AnchoredPromise } from "@/components/checkout/local-delivery-promise"
+import { ShippingSelector } from "@/components/checkout/shipping-selector"
+import { ALL_QUOTE_CARRIERS, CENTRAL_QUOTE_TIMEOUT_MS, CENTRAL_QUOTE_VALIDITY_MS, centralQuoteNotice, fetchCentralQuote, type CarrierQuoteStatus } from "@/lib/shipping/multicarrier/central-quote-types"
+import { buildShippingOptionGroups, etaFromCarrierDays, SHIPPING_PROVIDER_NAMES, type ShippingEta } from "@/lib/shipping/multicarrier/option-cards"
 import {
   calculateTransferPaymentTotalAfterCustomerCredit,
 } from "@/lib/payments/transfer"
@@ -237,7 +242,7 @@ import {
   LOCAL_DELIVERY_NAME,
   LOCAL_DELIVERY_PROVIDER,
   LOCAL_DELIVERY_SUBTITLE,
-  quoteLocalDelivery,
+  quoteLocalDeliveryForDestination,
 } from "@/lib/shipping/local-delivery"
 import {
   getCheckoutShippingOptionKey,
@@ -450,7 +455,14 @@ interface ShippingOption {
   branches?: AndreaniBranchWithDistance[]
   /** Sucursales de otro transportista (código propio, sin coordenadas). Sólo en "sucursal". */
   carrierBranches?: CarrierCheckoutBranch[]
+  /** Plazo informado por el transportista (sólo lo muestra el selector multitransporte). */
+  eta?: ShippingEta | null
+  /** Selector multitransporte: importe final que calculó el servidor. */
+  costCharged?: number
 }
+
+/** Envío BEYONIX tal como lo cotizó el servidor (selector multitransporte). */
+interface ServerLocalQuote { price: number; listPrice: number; freeThreshold: number; anchored: AnchoredPromise | null }
 
 interface CheckoutStoreBenefit {
   id: string
@@ -668,6 +680,15 @@ export default function CheckoutPage() {
   const localityRequestIdRef = useRef(0)
   const postalCodeRequestIdRef = useRef(0)
   const shippingRequestIdRef = useRef(0)
+  // Selector multitransporte: repite la consulta sin cambiar destino ni carrito.
+  const [shippingRetryNonce, setShippingRetryNonce] = useState(0)
+  const [shippingCanRetry, setShippingCanRetry] = useState(false)
+  const [serverLocalQuote, setServerLocalQuote] = useState<ServerLocalQuote | null>(null)
+  /** Aviso de que el envío elegido dejó de ofrecerse o cambió de precio; se va cuando el cliente vuelve a elegir. */
+  const [shippingChangeNotice, setShippingChangeNotice] = useState("")
+  /** Último importe mostrado del envío elegido, para avisar si cambia con el mismo destino y carrito. */
+  const lastChargedRef = useRef<{ quoteKey: string; optionKey: CheckoutShippingOptionKey; charged: number } | null>(null)
+  const selectedShippingKeyRef = useRef<CheckoutShippingOptionKey | null>(null)
   // Espejo en ref de `shippingQuoteCurrent`, legible desde los efectos de
   // catálogo territorial (que no lo tienen en sus dependencias) para no
   // dejar que una respuesta de catálogo le gane a un destino que la
@@ -968,12 +989,17 @@ export default function CheckoutPage() {
     (total, item) => total + item.quantity,
     0,
   )
-  // Envío BEYONIX: sale de la configuración pública + CP + subtotal de
+  // Bandera del servidor: apagada, el paso de envío es el de siempre.
+  const shippingSelectorEnabled = siteSettings.shippingExperience?.selector === true
+  // Con el selector, Envío BEYONIX sale de la cotización del servidor. Sin él,
+  // sale de la configuración pública + CP + subtotal de
   // productos, sin esperar a Andreani (un error de Andreani no lo oculta).
   // Sólo UX: el servidor lo recalcula con la configuración fresca.
   const localDeliveryQuote =
-    siteSettings.localDelivery && items.length > 0 && isQuotableDestination(formData)
-      ? quoteLocalDelivery(siteSettings.localDelivery, formData.cpDestino, baseTotals.productsTotal)
+    shippingSelectorEnabled
+      ? serverLocalQuote && { costCharged: serverLocalQuote.price }
+      : siteSettings.localDelivery && items.length > 0 && isQuotableDestination(formData)
+      ? quoteLocalDeliveryForDestination(siteSettings.localDelivery, formData, baseTotals.productsTotal)
       : null
   const localDeliveryOption: ShippingOption | null = localDeliveryQuote
     ? {
@@ -990,6 +1016,12 @@ export default function CheckoutPage() {
   localDeliveryAvailableRef.current = localDeliveryOption !== null
   const correoArgentinoCheckoutEnabled = siteSettings.checkoutCarriers.correoArgentino
   const primaryCarrier = siteSettings.checkoutCarriers.primaryCarrier
+  const localPromise = serverLocalQuote?.anchored?.promise ?? null
+  const sameDayNote = useSameDayNote(serverLocalQuote?.anchored ?? null)
+  // Lo que cambia un precio o una cobertura: si varía, el selector vuelve a cotizar.
+  const selectorContextKey = shippingSelectorEnabled
+    ? JSON.stringify([siteSettings.shipping, siteSettings.localDelivery, siteSettings.shippingExperience, siteSettings.checkoutCarriers])
+    : ""
   const visibleShippingOptions = sortCheckoutShippingOptions(
     localDeliveryOption ? [localDeliveryOption, ...shippingOptions] : shippingOptions,
     primaryCarrier,
@@ -1002,7 +1034,11 @@ export default function CheckoutPage() {
   const isLocalDeliverySelected = selectedShippingOption?.provider === LOCAL_DELIVERY_PROVIDER
   // Envío BEYONIX elegido que dejó de ofrecerse (CP, carrito o configuración):
   // queda sin selección y el cliente vuelve a elegir.
-  const localDeliverySelectionLost = isCheckoutShippingSelectionLost(selectedShippingKey, visibleShippingOptions)
+  // (El selector multitransporte lo resuelve cuando responde cada operador.)
+  const localDeliverySelectionLost = !shippingSelectorEnabled && isCheckoutShippingSelectionLost(selectedShippingKey, visibleShippingOptions)
+  useEffect(() => {
+    selectedShippingKeyRef.current = selectedShippingKey
+  }, [selectedShippingKey])
   useEffect(() => {
     // Envío BEYONIX elegido que dejó de ofrecerse (CP fuera de cobertura,
     // carrito o configuración): se limpia la elección, sin mensaje de error.
@@ -1021,10 +1057,14 @@ export default function CheckoutPage() {
     customerCreditIncludesShippingBenefit &&
     hasAndreaniQuote &&
     shippingCostReal > 0
+  // Selector: el importe con la bonificación aplicada lo informa el servidor.
+  const serverCostCharged = shippingSelectorEnabled ? selectedShippingOption?.costCharged : undefined
   const shippingBonus =
     hasAndreaniQuote
       ? customerCreditCoversShipping
         ? shippingCostReal
+        : serverCostCharged !== undefined
+        ? Math.max(0, shippingCostReal - serverCostCharged)
         : calculateShippingBonus(
             baseTotals.productsTotal,
             shippingCostReal,
@@ -1037,6 +1077,8 @@ export default function CheckoutPage() {
       : selectedShippingOption && hasAndreaniQuote
       ? customerCreditCoversShipping
         ? 0
+        : serverCostCharged !== undefined
+        ? serverCostCharged
         : calculateCustomerShippingCost(
             baseTotals.productsTotal,
             shippingCostReal,
@@ -1046,6 +1088,34 @@ export default function CheckoutPage() {
   const totals = calculateCartTotals(items, {
     shippingCost: shippingCostCharged,
   })
+  // Precios del servidor; sólo el saldo a favor (del cliente) se aplica acá.
+  const shippingOptionGroups = shippingSelectorEnabled
+    ? buildShippingOptionGroups(visibleShippingOptions.map((option) => {
+        const base = { key: option.key, provider: option.provider, modality: option.type }
+        if (option.provider === LOCAL_DELIVERY_PROVIDER) {
+          return {
+            ...base,
+            finalPrice: option.price,
+            previousPrice: serverLocalQuote?.listPrice ?? null,
+            etaLabel: localPromise?.shifted ? localPromise.usual : null,
+            eta: localPromise && !localPromise.shifted ? { minDays: localPromise.minDays, maxDays: localPromise.maxDays, businessDays: true } : null,
+            note: sameDayNote,
+          }
+        }
+        const finalPrice = customerCreditIncludesShippingBenefit ? 0 : option.costCharged ?? option.price
+        return {
+          ...base,
+          service: option.service ? CHECKOUT_SERVICE_LABELS[option.service] : null,
+          finalPrice,
+          // El subsidio chico (sin compra mínima) es sólo un precio final: no se tacha.
+          previousPrice: customerCreditIncludesShippingBenefit || hasShippingBonus(baseTotals.productsTotal, siteSettings.shipping) ? option.price : null,
+          eta: option.eta ?? null,
+        }
+      }))
+    : []
+  const summaryLocalDelivery = shippingSelectorEnabled
+    ? serverLocalQuote && { customerPrice: serverLocalQuote.listPrice, freeThreshold: serverLocalQuote.freeThreshold }
+    : siteSettings.localDelivery
   // Distingue las dos políticas de envío para la UI (nunca se acumulan, ver
   // calculateCustomerShippingCost): la política grande por compra mínima se
   // comunica con precio tachado + "Ahorrás" (GRATIS incluido); el subsidio
@@ -1604,7 +1674,9 @@ export default function CheckoutPage() {
       setShippingOptions([])
       // Destino incompleto: no hay opciones. Si la elección era Envío BEYONIX,
       // el cliente vuelve a elegir (nunca se cambia sola a otra modalidad).
-      setSelectedShippingKey(clearShippingSelection)
+      // El selector multitransporte recuerda la elección hasta volver a cotizar.
+      setServerLocalQuote(null)
+      if (!shippingSelectorEnabled) setSelectedShippingKey(clearShippingSelection)
       setSelectedSucursalId(null)
       setShippingMessageTone("info")
       setShippingMessage(
@@ -1617,6 +1689,7 @@ export default function CheckoutPage() {
       return
     }
     if (payload.items.length === 0) {
+      setServerLocalQuote(null)
       setShippingLoading(false)
       setShippingQuoteCurrent(false)
       setShippingOptions([])
@@ -1626,10 +1699,10 @@ export default function CheckoutPage() {
       return
     }
 
-    const applyRawOptions = (
+    const toShippingOptions = (
       rawOptions: CheckoutQuoteRawOption[],
-      correoRawOptions: CorreoArgentinoQuoteRawOption[] = [],
-    ) => {
+      correoRawOptions: CorreoArgentinoQuoteRawOption[],
+    ): ShippingOption[] => {
       const andreaniOptions = rawOptions.flatMap<ShippingOption>((option) => {
         const price = Number(option.price)
         if (
@@ -1652,10 +1725,21 @@ export default function CheckoutPage() {
           branches: option.type === "sucursal" ? option.branches : undefined,
         }]
       })
-      const options: ShippingOption[] = [
+      return [
         ...andreaniOptions,
-        ...mapCorreoArgentinoCheckoutOptions(correoRawOptions).map((option) => ({ ...option, quoteStatus: "quoted" as const })),
+        ...mapCorreoArgentinoCheckoutOptions(correoRawOptions).map((option) => ({
+          ...option,
+          quoteStatus: "quoted" as const,
+          eta: etaFromCarrierDays(correoRawOptions.find((raw) => raw.service === option.service && raw.type === option.type)?.deliveryDays),
+        })),
       ]
+    }
+
+    const applyRawOptions = (
+      rawOptions: CheckoutQuoteRawOption[],
+      correoRawOptions: CorreoArgentinoQuoteRawOption[] = [],
+    ) => {
+      const options = toShippingOptions(rawOptions, correoRawOptions)
       if (!options.length) {
         throw new Error(ANDREANI_DESTINATION_UNAVAILABLE_MESSAGE)
       }
@@ -1717,6 +1801,113 @@ export default function CheckoutPage() {
     // ordenar sucursales por cercanía cuando de cualquier forma ya toca
     // cotizar por otro motivo.
     const requestPayload = { ...payload, ...latestStreetAddressRef.current }
+
+    if (shippingSelectorEnabled) {
+      // Un pedido por operador: cada uno aparece cuando responde y el más lento
+      // no demora al resto. Se cancelan de verdad al cambiar destino, carrito o
+      // condiciones, sin dejar a la vista precios anteriores.
+      const controller = new AbortController()
+      let timedOut = false
+      const timeout = setTimeout(() => { timedOut = true; controller.abort() }, CENTRAL_QUOTE_TIMEOUT_MS)
+      const anchor = readClocks()
+      setShippingLoading(true)
+      setShippingQuoteCurrent(false)
+      setShippingOptions([])
+      setServerLocalQuote(null)
+      setShippingCanRetry(false)
+      setShippingMessage("")
+
+      // El operador de la opción elegida ya respondió y no la ofrece: se avisa
+      // y elige el comprador. Nunca se reemplaza sola por otra.
+      const settleSelection = (
+        carrier: CheckoutShippingProvider,
+        options: ReadonlyArray<Pick<ShippingOption, "key" | "type" | "branches" | "carrierBranches"> & { costCharged: number }>,
+      ) => {
+        const current = selectedShippingKeyRef.current
+        if (!current?.startsWith(`${carrier}:`)) return
+        const kept = options.find((option) => option.key === current)
+        if (!kept) {
+          shippingSuggestionBlockedRef.current = true
+          selectedShippingKeyRef.current = null
+          setSelectedShippingKey(null)
+          setSelectedSucursalId(null)
+          setShippingChangeNotice(`${SHIPPING_PROVIDER_NAMES[carrier]} ya no está disponible para esta compra. Elegí otra opción de envío.`)
+          // Desde el pago se vuelve al paso de envío, donde está el aviso.
+          setCurrentStep((step) => (step > 2 ? 2 : step))
+          return
+        }
+        const last = lastChargedRef.current
+        if (last && last.quoteKey === shippingQuoteCacheKey && last.optionKey === current && last.charged !== kept.costCharged) {
+          setShippingChangeNotice(`El costo de ${SHIPPING_PROVIDER_NAMES[carrier]} cambió: ahora es ${kept.costCharged === 0 ? "gratis" : formatPrice(kept.costCharged)}. Revisá el total antes de continuar.`)
+        }
+        lastChargedRef.current = { quoteKey: shippingQuoteCacheKey, optionKey: current, charged: kept.costCharged }
+        if (kept.type !== "sucursal") return
+        setSelectedSucursalId((branchId) =>
+          branchId !== null && (kept.branches?.some((branch) => branch.id === branchId) || kept.carrierBranches?.some((branch) => branch.id === branchId)) ? branchId : null)
+      }
+
+      const quoteCarrier = async (carrier: CheckoutShippingProvider): Promise<{ status: CarrierQuoteStatus; keys: CheckoutShippingOptionKey[] }> => {
+        try {
+          const quote = await fetchCentralQuote(requestPayload, carrier, controller.signal)
+          if (isStale()) return { status: "not_requested", keys: [] }
+          if (carrier === LOCAL_DELIVERY_PROVIDER) {
+            const { beyonix } = quote
+            const local: ServerLocalQuote | null = beyonix.price === null ? null : {
+              price: beyonix.price, listPrice: beyonix.listPrice, freeThreshold: beyonix.freeThreshold,
+              anchored: beyonix.promise ? anchorPromise(beyonix.promise, anchor) : null,
+            }
+            setServerLocalQuote(local)
+            settleSelection(carrier, local ? [{ key: LOCAL_DELIVERY_OPTION_KEY, type: "domicilio", costCharged: local.price }] : [])
+            return { status: beyonix.status, keys: local ? [LOCAL_DELIVERY_OPTION_KEY] : [] }
+          }
+          const raw: Array<CheckoutQuoteRawOption | CorreoArgentinoQuoteRawOption> = carrier === "andreani" ? quote.andreani.options : quote.correoArgentino.options
+          const options = toShippingOptions(quote.andreani.options, quote.correoArgentino.options).flatMap((option) => {
+            const costCharged = raw.find((item) => item.type === option.type && (!("service" in item) || item.service === option.service))?.costCharged
+            // Sin importe final del servidor no se ofrece: el navegador no lo calcula.
+            return typeof costCharged === "number" && Number.isFinite(costCharged) && costCharged >= 0 ? [{ ...option, costCharged }] : []
+          })
+          setShippingOptions((current) => [...current.filter((option) => option.provider !== carrier), ...options])
+          if (options.length) setShippingQuoteCurrent(true)
+          settleSelection(carrier, options)
+          const { status } = carrier === "andreani" ? quote.andreani : quote.correoArgentino
+          return { status: status === "quoted" && options.length === 0 ? "error" : status, keys: options.map((option) => option.key) }
+        } catch {
+          if (!isStale()) settleSelection(carrier, [])
+          return { status: timedOut ? "timeout" : "error", keys: [] }
+        }
+      }
+
+      void Promise.all(ALL_QUOTE_CARRIERS.map(quoteCarrier)).then((results) => {
+        clearTimeout(timeout)
+        if (isStale()) return
+        setShippingLoading(false)
+        const notice = centralQuoteNotice(results.map((result) => result.status))
+        if (notice) {
+          setShippingMessageTone(notice.tone)
+          setShippingMessage(notice.message)
+          setShippingCanRetry(notice.canRetry)
+        }
+        // Sugerencia inicial, sólo si todavía no hubo ninguna elección.
+        if (selectedShippingKeyRef.current === null && !shippingSuggestionBlockedRef.current) {
+          setSelectedShippingKey(resolveCheckoutShippingSelection(null, results.flatMap((result) => result.keys.map((key) => ({ key }))), { primaryCarrier }))
+        }
+      })
+
+      // Los precios tienen vigencia: con la página abierta se vuelven a consultar.
+      const requote = () => setShippingRetryNonce((value) => value + 1)
+      const validity = setTimeout(requote, CENTRAL_QUOTE_VALIDITY_MS)
+      const onVisible = () => {
+        const now = readClocks()
+        if (document.visibilityState === "visible" && Math.max(now.wall - anchor.wall, now.monotonic - anchor.monotonic) >= CENTRAL_QUOTE_VALIDITY_MS) requote()
+      }
+      document.addEventListener("visibilitychange", onVisible)
+      return () => {
+        clearTimeout(timeout)
+        clearTimeout(validity)
+        document.removeEventListener("visibilitychange", onVisible)
+        controller.abort()
+      }
+    }
 
     // Si ya hay una cotización vigente para este destino+carrito exactos
     // (precargada al abrir el carrito o al hacer click en "Finalizar
@@ -1780,7 +1971,7 @@ export default function CheckoutPage() {
         clearTimeout(slowNoticeTimer)
         if (!isStale()) setShippingLoading(false)
       })
-  }, [isDestinationQuotable, shippingQuoteCacheKey, correoArgentinoCheckoutEnabled, primaryCarrier])
+  }, [isDestinationQuotable, shippingQuoteCacheKey, correoArgentinoCheckoutEnabled, primaryCarrier, shippingSelectorEnabled, selectorContextKey, shippingRetryNonce])
 
   const handleInputChange = (
     e: React.ChangeEvent<HTMLInputElement>
@@ -1914,7 +2105,8 @@ export default function CheckoutPage() {
   const isShippingStepValid =
     Boolean(
       selectedShippingOption &&
-        (isLocalDeliverySelected || (shippingQuoteCurrent && !shippingLoading)) &&
+        // El selector sólo muestra opciones ya cotizadas: no hace falta esperar a los demás operadores.
+        (isLocalDeliverySelected || shippingSelectorEnabled || (shippingQuoteCurrent && !shippingLoading)) &&
         isDestinationQuotable &&
         (selectedShippingType !== "sucursal" ||
           (selectedSucursalId !== null &&
@@ -2286,7 +2478,15 @@ export default function CheckoutPage() {
       // cliente revisa antes de reintentar. Nunca se crea el pedido igual.
       if (response.status === 409 && isLocalDeliverySelected && !data?.code) {
         setCheckoutError(toPublicMessage(data?.error, PUBLIC_ERROR_MESSAGES.generic))
+        if (shippingSelectorEnabled) setShippingRetryNonce((value) => value + 1)
         void refreshCommercialData(true)
+        return
+      }
+      // Selector multitransporte: el envío del transportista dejó de valer
+      // (modalidad, sucursal, importe o vigencia): se vuelve a consultar solo.
+      if (response.status === 409 && shippingSelectorEnabled && !data?.code) {
+        setCheckoutError(toPublicMessage(data?.error, PUBLIC_ERROR_MESSAGES.generic))
+        setShippingRetryNonce((value) => value + 1)
         return
       }
 
@@ -2930,7 +3130,26 @@ export default function CheckoutPage() {
                     Método de envío
                   </h2>
 
-                  <div
+                  {shippingSelectorEnabled && shippingChangeNotice ? (
+                    <CheckoutNotice tone="error">{shippingChangeNotice}</CheckoutNotice>
+                  ) : null}
+                  {shippingSelectorEnabled ? (
+                    <ShippingSelector
+                      groups={shippingOptionGroups}
+                      selectedKey={selectedShippingKey}
+                      loading={shippingLoading}
+                      invalid={shippingSelectionMissing}
+                      onSelect={(key) => {
+                        // Elección explícita: si deja de existir se vuelve a preguntar, nunca se reemplaza sola.
+                        shippingSuggestionBlockedRef.current = true
+                        if (key !== selectedShippingKey) setSelectedSucursalId(null)
+                        setSelectedShippingKey(key)
+                        setShippingSelectionMissing(false)
+                        setShippingChangeNotice("")
+                        lastChargedRef.current = null
+                      }}
+                    />
+                  ) : <div
                     className={cn(
                       "grid gap-3 rounded-2xl transition-shadow",
                       shippingSelectionMissing &&
@@ -3038,7 +3257,7 @@ export default function CheckoutPage() {
                         </button>
                       )
                     })}
-                  </div>
+                  </div>}
 
                   {selectedShippingType === "sucursal" && hasAndreaniQuote && selectedShippingOption?.carrierBranches?.length ? (
                     <div className="space-y-2">
@@ -3117,6 +3336,15 @@ export default function CheckoutPage() {
                     <CheckoutNotice tone={shippingMessageTone}>
                       {shippingMessage}
                     </CheckoutNotice>
+                  )}
+                  {shippingSelectorEnabled && shippingCanRetry && !shippingLoading && (
+                    <button
+                      type="button"
+                      onClick={() => setShippingRetryNonce((value) => value + 1)}
+                      className="cursor-pointer text-sm font-semibold text-beyonix-sky hover:underline"
+                    >
+                      Volver a consultar envíos
+                    </button>
                   )}
                 </div>
               )}
@@ -3344,7 +3572,7 @@ export default function CheckoutPage() {
               </div>
 
               <div className="my-2.5 rounded-lg border border-beyonix-blue-light/14 bg-[#10151C] px-3 py-2 shadow-inner shadow-black/20">
-                {isLocalDeliverySelected && siteSettings.localDelivery ? (
+                {isLocalDeliverySelected && summaryLocalDelivery ? (
                   // Envío BEYONIX: su propio umbral (independiente de Andreani) y
                   // sin la bonificación por saldo a favor.
                   <FreeShippingBar
@@ -3352,10 +3580,10 @@ export default function CheckoutPage() {
                     settings={{
                       ...siteSettings.shipping,
                       freeShippingMode: "full",
-                      freeShippingMinAmount: siteSettings.localDelivery.freeThreshold,
+                      freeShippingMinAmount: summaryLocalDelivery.freeThreshold,
                     }}
-                    shippingCostReal={siteSettings.localDelivery.customerPrice}
-                    shippingBonus={Math.max(0, siteSettings.localDelivery.customerPrice - shippingCostCharged)}
+                    shippingCostReal={summaryLocalDelivery.customerPrice}
+                    shippingBonus={Math.max(0, summaryLocalDelivery.customerPrice - shippingCostCharged)}
                   />
                 ) : (
                   <FreeShippingBar

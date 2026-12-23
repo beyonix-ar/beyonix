@@ -1,9 +1,10 @@
 /** Contratos JSON entre la API de Admin del simulador y su interfaz. */
 
 import type { CalibrationMetrics, CalibrationSuggestion, ObservationRepetitionSummary, WeightedCalibrationMetrics } from "./calibration.ts"
+import type { EvidenceComparison, QuoteEvidence } from "./evidence.ts"
 import type { ObservationView, SimulationView } from "./history.ts"
 import type { ComparisonResult, ReproductionResult } from "./reproduction.ts"
-import type { CorreoSimEnabledMode, CorreoSimTariffStatus, QuoteResult, TariffVersionRow } from "./types.ts"
+import type { CorreoSimEnabledMode, CorreoSimTariffStatus, QuoteResult, TariffDocument, TariffMetadata, TariffVersionRow } from "./types.ts"
 import type { TariffIssue } from "./validation.ts"
 
 export interface TariffSummary {
@@ -22,6 +23,10 @@ export interface TariffSummary {
   rates: number
   errors: number
   warnings: number
+  /** Códigos postales asignados uno por uno: permiten completar la provincia sin preguntarla. */
+  postalCodes: Array<{ postalCode: string; provinceCode: string }>
+  /** Creada por el generador automático. */
+  automatic: boolean
 }
 
 export interface OverviewResponse {
@@ -42,6 +47,33 @@ export interface QuoteResponse {
   result: QuoteResult
   tariff: { id: string; status: CorreoSimTariffStatus; versionNumber: number; name: string }
   quoteDate: string
+  /** Respaldo del importe en cotizaciones de MiCorreo; null si la tarifa no registra ninguna. */
+  evidence: QuoteEvidence | null
+}
+
+export interface AutoTariffPreview {
+  metadata: TariffMetadata
+  document: TariffDocument
+  issues: TariffIssue[]
+  /** Cotizaciones de origen recalculadas con las reglas generales. */
+  reproduction: { total: number; exact: number }
+  /** Cotizaciones posteriores a la construcción, contra lo que el tarifario ya predecía. */
+  validation: { total: number; exact: number }
+  /** Última versión ya generada. unchanged: mismas zonas, importes y parámetros. missingValidations: validaciones de origen que le faltan. */
+  existing: { id: string; name: string; versionNumber: number; status: CorreoSimTariffStatus; unchanged: boolean; missingValidations: number } | null
+  simulationEnabled: boolean
+}
+/** created: false = ya existía y no se creó nada. */
+export interface AutoTariffResponse extends TariffDetailResponse {
+  created: boolean
+  /** Validaciones de origen agregadas a un tarifario que ya existía. */
+  validationsAdded: number
+}
+
+export interface EvidenceResponse {
+  comparison: EvidenceComparison
+  /** null: sólo se comparó. otherVersion: quedó en un borrador distinto de la tarifa elegida, que no se puede editar. */
+  saved: { tariffId: string; name: string; versionNumber: number; otherVersion: boolean } | null
 }
 
 export interface SaveSimulationResponse {

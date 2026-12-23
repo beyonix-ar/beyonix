@@ -9,6 +9,10 @@ export interface AlternativeQuote {
   zoneName: string | null
   eta: { minDays: number | null; maxDays: number | null } | null
   message: string | null
+  /** Cómo se llegó al importe. */
+  detail?: { rateId: string; minWeightG: number; maxWeightG: number } | null
+  /** Respaldo del importe en cotizaciones reales; null si la tarifa no registra ninguna. */
+  evidence?: { level: "observed" | "deduced" | "inferred" | "conflict" | "pending"; message: string } | null
 }
 export interface PackageBilling { volumetricWeightG: number; billableWeightG: number }
 

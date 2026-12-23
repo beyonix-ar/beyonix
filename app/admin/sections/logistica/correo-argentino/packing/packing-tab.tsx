@@ -17,7 +17,9 @@ import { PROFILE_LABELS } from "@/lib/packing/config"
 import { ASSESSMENT_LABELS, isPlausibleMeasurement, METHOD_LABELS, VOLUME_PARTS, WEIGHT_PARTS } from "@/lib/packing/summary"
 import type { AssessmentLevel, ManualPackage, PackedPackage, PackingMode, PackingRuleValues } from "@/lib/packing/types"
 import { formatDims, formatNumber, formatWeight } from "@/lib/packing/units"
-import { adminJson, decimalInput, errorMessage, formatCents, formatDateTime, parseDecimal, parseInteger, SIM_API } from "../correo-sim-client"
+import { adminJson, decimalInput, defaultTariffId, errorMessage, provinceFromTariff, formatCents, formatDateTime, parseDecimal, parseInteger, SIM_API } from "../correo-sim-client"
+import { CoveragePending, EvidenceNote } from "../coverage-table"
+import { RegisterQuoteButton } from "../register-quote"
 import { KeyValue } from "../sim-ui"
 import { BoxesDialog, CorrectionDialog, Field, RuleDialog, type PackingLine } from "./packing-dialogs"
 import { AssumptionsEditor, CalibrationPanel, ConfigFileActions, LocalCopiesBanner, ReviewDialog } from "./packing-setup"
@@ -134,13 +136,19 @@ function MeasurementEditor({ pack, alternativeId, request, store }: { pack: Pack
   )
 }
 
-export default function PackingTab({ overview }: { overview: OverviewResponse }) {
-  const store = usePackingConfig()
-  // El espacio de trabajo se monta con la configuración ya leída: así recupera el destino de la sesión.
-  return store.config ? <PackingWorkspace overview={overview} store={store} /> : <AdminSkeleton rows={6} />
+interface PackingTabProps {
+  overview: OverviewResponse
+  readyTariff?: { id: string; at: number } | null
+  onEvidenceSaved: () => Promise<void>
 }
 
-function PackingWorkspace({ overview, store }: { overview: OverviewResponse; store: PackingConfigStore }) {
+export default function PackingTab(props: PackingTabProps) {
+  const store = usePackingConfig()
+  // El espacio de trabajo se monta con la configuración ya leída: así recupera el destino de la sesión.
+  return store.config ? <PackingWorkspace {...props} store={store} /> : <AdminSkeleton rows={6} />
+}
+
+function PackingWorkspace({ overview, store, readyTariff = null, onEvidenceSaved }: PackingTabProps & { store: PackingConfigStore }) {
   const [session] = useState(() => readDestination(store.owner))
   const tariffs = overview.tariffs.filter((tariff) => tariff.status !== "archived")
   const [lines, setLines] = useState<PackingLine[]>([])
@@ -149,7 +157,12 @@ function PackingWorkspace({ overview, store }: { overview: OverviewResponse; sto
   const [searchError, setSearchError] = useState("")
   const [postalCode, setPostalCode] = useState(session.postalCode)
   const [provinceChoice, setProvinceChoice] = useState(session.province)
-  const [tariffId, setTariffId] = useState(overview.settings.activeTariffVersionId ?? tariffs[0]?.id ?? "")
+  const [tariffId, setTariffId] = useState(readyTariff?.id ?? defaultTariffId(overview) ?? "")
+  const [seenReady, setSeenReady] = useState(readyTariff)
+  if (readyTariff !== seenReady) {
+    setSeenReady(readyTariff)
+    if (readyTariff) setTariffId(readyTariff.id)
+  }
   const [service, setService] = useState(session.service)
   const [deliveryMode, setDeliveryMode] = useState(session.deliveryMode)
   const [mode, setMode] = useState<PackingMode>("auto")
@@ -167,7 +180,7 @@ function PackingWorkspace({ overview, store }: { overview: OverviewResponse; sto
   const [actionError, setActionError] = useState("")
   const sequence = useRef(0)
 
-  const suggestedProvince = provinceFromPostalCode(postalCode)
+  const suggestedProvince = provinceFromPostalCode(postalCode) ?? provinceFromTariff(overview, tariffId, postalCode)
   const province = provinceChoice || suggestedProvince || ""
   const parsedManual: ManualPackage = { lengthCm: parseDecimal(manual.length), widthCm: parseDecimal(manual.width), heightCm: parseDecimal(manual.height), weightG: parseInteger(manual.weight) }
   const parsedProtection = extraProtection.trim() === "" || extraProtection.trim() === "0" ? 0 : parseDecimal(extraProtection)
@@ -223,6 +236,7 @@ function PackingWorkspace({ overview, store }: { overview: OverviewResponse; sto
   const selectedId = chosen && chosen.key === response?.key ? chosen.id : plan?.recommendedId
   const alternative = plan?.alternatives.find((item) => item.id === selectedId) ?? null
   const logistics = alternative ? data!.logistics[alternative.id] : null
+  const pendingCoverage = logistics?.quote?.message?.startsWith("Cobertura pendiente") ? logistics.quote.message : null
   const pack = alternative ? alternative.packages[Math.min(packageIndex, alternative.packages.length - 1)] : null
   const billing = pack && logistics?.billing ? logistics.billing[pack.index - 1] : null
   const manualIssue = plan?.issues.find((issue) => issue.code.startsWith("MANUAL_")) ?? null
@@ -383,10 +397,13 @@ function PackingWorkspace({ overview, store }: { overview: OverviewResponse; sto
                   <Metric label="Se declara" value={`${formatDims(pack.declared.dims)} · ${formatWeight(pack.declared.weightG)}`} />
                   <Metric label="Espacio aprovechado" value={`${formatNumber(pack.fillBp / 100)} %`} />
                   <Metric label="Caja recomendada" value={pack.containerLabel} />
-                  <Metric label={logistics.experimental ? "Costo experimental" : "Costo estimado"} value={logistics.quote?.status === "quoted" ? formatCents(logistics.quote.carrierCostCents) : "—"} help={logistics.quote?.message ?? (logistics.quote?.zoneName ? `${logistics.quote.zoneName}, según tu tarifario` : data?.quoteNotice?.message)} />
-                  {billing ? <Metric label="Peso facturable" value={formatWeight(billing.billableWeightG)} /> : null}
+                  <Metric label={logistics.experimental ? "Costo experimental" : "Costo estimado"} value={logistics.quote?.status === "quoted" ? formatCents(logistics.quote.carrierCostCents) : "—"} help={pendingCoverage ? undefined : logistics.quote?.message ?? (logistics.quote?.zoneName ? `${logistics.quote.zoneName}, según tu tarifario` : data?.quoteNotice?.message)} />
+                  {billing ? <Metric label="Peso volumétrico" value={formatWeight(billing.volumetricWeightG)} help={`Real: ${formatWeight(pack.declared.weightG)}`} /> : null}
+                  {billing ? <Metric label="Peso facturable" value={formatWeight(billing.billableWeightG)} help={logistics.quote?.detail ? `Escalón de ${formatWeight(logistics.quote.detail.minWeightG)} a ${formatWeight(logistics.quote.detail.maxWeightG)}` : "El mayor de los dos"} /> : null}
                   {alternative.packages.length > 1 ? <Metric label="Total del pedido" value={`${alternative.packages.length} bultos · ${formatWeight(alternative.totalWeightG)}`} /> : null}
                 </div>
+                {logistics.quote?.evidence ? <EvidenceNote evidence={logistics.quote.evidence} /> : null}
+                {pendingCoverage ? <CoveragePending message={pendingCoverage} /> : null}
                 {pack.excessNotes.map((note) => (
                   <p key={note} className="text-sm text-white/75" data-excess>{note} <button type="button" className="cursor-pointer font-bold text-white underline hover:text-sky-300" onClick={() => setDialog({ kind: "review" })}>Confirmar embalaje</button></p>
                 ))}
@@ -412,6 +429,7 @@ function PackingWorkspace({ overview, store }: { overview: OverviewResponse; sto
                   <AdminButton size="sm" icon={<RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />} disabled={loading} onClick={() => { setResponse((current) => current && { ...current, key: "" }); setRefreshCount((count) => count + 1) }}>Recalcular automáticamente</AdminButton>
                   <AdminButton size="sm" icon={<RotateCcw className="size-3.5" />} disabled={!edited} onClick={restoreAutomatic}>Restablecer valores automáticos</AdminButton>
                   <AdminButton size="sm" icon={<Printer className="size-3.5" />} disabled={!fresh} onClick={() => void print()}>Imprimir guía</AdminButton>
+                  {tariffId && alternative.packages.length === 1 ? <RegisterQuoteButton overview={overview} disabled={!fresh || !postal} onSaved={onEvidenceSaved} scenario={{ tariffId, service, deliveryMode, postalCode: postal?.postalCode ?? "", provinceCode: province, dims: pack.declared.dims, weightG: pack.declared.weightG }} /> : null}
                 </div>
               </div>
             ) : null}

@@ -20,6 +20,7 @@ import { supabase } from "@/lib/supabase/client"
 import { AdminSecondaryButton, AdminSelect } from "../../components/admin-controls"
 import {
   ConfigChip,
+  ConfigConflictNotice,
   ConfigDisclosure,
   ConfigEditActions,
   ConfigSection,
@@ -87,7 +88,7 @@ export function ShippingCarriersSection({ overview, disabled, saving, feedback, 
           dirty={dirty}
           saving={saving}
           disabled={disabled || !overview}
-          canSave={canSave}
+          canSave={canSave && !block.conflict}
           onEdit={block.start}
           onCancel={block.cancel}
           onSave={() => onSave({
@@ -97,6 +98,10 @@ export function ShippingCarriersSection({ overview, disabled, saving, feedback, 
         />
       }
     >
+      <ConfigConflictNotice block={block} labels={{
+        primaryCarrier: { label: "Principal", format: (id) => carriers.find((carrier) => carrier.id === id)?.adminName ?? id },
+        correoEnabled: { label: "Correo Argentino", format: (enabled) => (enabled ? "Activo" : "Desactivado") },
+      }} />
       <p className="mb-2 text-12px leading-4 text-white/62">
         La tienda muestra modalidades genéricas (envío a domicilio y entrega en sucursal); el transportista
         sólo se identifica en Admin. Envío BEYONIX se configura aparte.

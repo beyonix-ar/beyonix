@@ -142,7 +142,11 @@ test("contrato: el checkout cotiza con el destino real, nunca reconstruido desde
   // sigue siendo la del 409.
   assert.match(checkout, /const shippingQuoteCacheKey = buildShippingQuoteCacheKey\(shippingQuoteDestination\)\n/)
   // Además del destino, sólo la disponibilidad pública de transportistas (nunca calle/número).
-  assert.match(checkout, /\}, \[isDestinationQuotable, shippingQuoteCacheKey, correoArgentinoCheckoutEnabled, primaryCarrier\]\)/)
+  assert.match(checkout, /\}, \[isDestinationQuotable, shippingQuoteCacheKey, correoArgentinoCheckoutEnabled, primaryCarrier, shippingSelectorEnabled, selectorContextKey, shippingRetryNonce\]\)/)
+  // El contexto comercial del selector nuevo no arrastra la dirección y, sin el selector, es constante.
+  const context = checkout.match(/const selectorContextKey = shippingSelectorEnabled\n[\s\S]*?\n {4}: ""\n/)?.[0]
+  assert.ok(context, "sin el selector nuevo el contexto es vacío")
+  assert.doesNotMatch(context, /calle|numero|direccion|street/i)
   assert.match(checkout, /getCorreoArgentinoQuoteOptions\(requestPayload\)/)
   assert.match(checkout, /destinationKey: shippingQuotePayload,/)
 })

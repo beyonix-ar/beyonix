@@ -97,8 +97,9 @@ export interface PricingSettings {
 }
 
 /**
- * Activo/inactivo COMERCIAL de Andreani: sólo gobierna si se ofrece cotizar y
- * crear envíos NUEVOS. Deliberadamente separado de `ShippingBonusSettings`
+ * Activo/inactivo COMERCIAL de Andreani: sólo gobierna si se aceptan ventas
+ * nuevas con Andreani. Los pedidos ya vendidos se siguen despachando; lo único
+ * que frena esa operación es `AndreaniOperationsSettings`. Deliberadamente separado de `ShippingBonusSettings`
  * (que es política de precio/bonificación, no "¿existe Andreani?") y nunca
  * debe tocarse desde tracking/etiquetas/cron -- un pedido ya creado sigue
  * pudiendo consultarse y trackearse aunque esto esté en `false`, porque esas
@@ -189,9 +190,11 @@ export const DEFAULT_ANDREANI_COMMERCIAL_SETTINGS: AndreaniCommercialSettings = 
 }
 
 /** Lectura sin caché: una falla o un valor ausente nunca habilita operaciones nuevas. */
-export async function getAndreaniCommercialSettings(): Promise<AndreaniCommercialSettings> {
+export async function getAndreaniCommercialSettings(
+  admin?: ReturnType<typeof createAdminClient>,
+): Promise<AndreaniCommercialSettings> {
   try {
-    const { data, error } = await createAdminClient()
+    const { data, error } = await (admin ?? createAdminClient())
       .from("site_settings")
       .select("value")
       .eq("key", "andreani_commercial")
@@ -199,6 +202,38 @@ export async function getAndreaniCommercialSettings(): Promise<AndreaniCommercia
     return normalizeAndreaniCommercialSettings(error ? null : data?.value)
   } catch {
     return { enabled: false }
+  }
+}
+
+export const ANDREANI_OPERATIONS_SETTINGS_KEY = "andreani_operations"
+
+/**
+ * Suspensión operativa excepcional: bloquea CREAR envíos de pedidos ya
+ * vendidos (pedidos y reclamos). Independiente de la venta. La revalida la
+ * base en claim_andreani_shipment_creation.
+ */
+export interface AndreaniOperationsSettings {
+  suspended: boolean
+  /** Falta la migración 20261223120000: rige la regla anterior (venta apagada = creación bloqueada). */
+  legacy?: boolean
+}
+
+/** Lectura sin caché. Error o valor inválido = suspendido: nunca se crea un envío sin saberlo. */
+export async function getAndreaniOperationsSettings(
+  admin: ReturnType<typeof createAdminClient> = createAdminClient(),
+): Promise<AndreaniOperationsSettings> {
+  try {
+    const { data, error } = await admin
+      .from("site_settings")
+      .select("value")
+      .eq("key", ANDREANI_OPERATIONS_SETTINGS_KEY)
+      .maybeSingle()
+    if (error) return { suspended: true }
+    if (!data) return { suspended: !(await getAndreaniCommercialSettings()).enabled, legacy: true }
+    const value: unknown = data.value
+    return { suspended: !(value && typeof value === "object" && "suspended" in value && value.suspended === false) }
+  } catch {
+    return { suspended: true }
   }
 }
 
@@ -523,11 +558,14 @@ export class SiteSettingsUnavailableError extends Error {
  * degradar a un default razonable ahí es preferible a romper el sitio entero
  * por un hiccup transitorio de lectura.
  */
-async function loadSiteSettings(strict: boolean): Promise<SiteSettings> {
+async function loadSiteSettings(
+  strict: boolean,
+  client?: ReturnType<typeof createAdminClient>,
+): Promise<SiteSettings> {
   const requestGeneration = siteSettingsCacheGeneration
 
   try {
-    const admin = createAdminClient()
+    const admin = client ?? createAdminClient()
     const { data, error } = await admin
       .from("site_settings")
       .select("key, value")
@@ -757,8 +795,9 @@ export async function getSinglePaymentCostSettings(): Promise<SinglePaymentCostS
   }
 }
 
+/** `admin` sólo se usa en la lectura `fresh`, que nunca se comparte entre solicitudes. */
 export function getSiteSettings(
-  options: { fresh?: boolean } = {},
+  options: { fresh?: boolean; admin?: ReturnType<typeof createAdminClient> } = {},
 ): Promise<SiteSettings> {
   if (
     !options.fresh &&
@@ -770,7 +809,7 @@ export function getSiteSettings(
 
   if (!options.fresh && siteSettingsRequest) return siteSettingsRequest
 
-  const request = loadSiteSettings(Boolean(options.fresh))
+  const request = loadSiteSettings(Boolean(options.fresh), options.fresh ? options.admin : undefined)
   if (!options.fresh) {
     siteSettingsRequest = request
     void request.finally(() => {

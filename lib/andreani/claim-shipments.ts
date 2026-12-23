@@ -4,9 +4,8 @@ import { randomUUID } from "node:crypto"
 
 import type { createAdminClient } from "../supabase/admin.ts"
 import {
-  DEFAULT_ANDREANI_COMMERCIAL_SETTINGS,
-  getAndreaniCommercialSettings,
-  type AndreaniCommercialSettings,
+  getAndreaniOperationsSettings,
+  type AndreaniOperationsSettings,
 } from "../site-settings.ts"
 import type {
   ClaimExchangeOutcome,
@@ -62,7 +61,7 @@ import type {
   AndreaniLabelResponse,
   AndreaniTrackingEvent,
 } from "./types.ts"
-import { ANDREANI_PROVIDER_DISABLED_MESSAGE, isAndreaniPreShipmentRejected } from "./types.ts"
+import { ANDREANI_OPERATIONS_SUSPENDED_MESSAGE, isAndreaniPreShipmentRejected } from "./types.ts"
 
 /**
  * Operaciones Andreani de un reclamo (order_claim_shipments). La postventa es
@@ -283,7 +282,7 @@ export function claimShipmentReference(orderId: number, claimId: number, directi
 export interface ClaimShipmentCreationDependencies {
   env?: NodeJS.ProcessEnv
   crearOrdenEnvio?: typeof crearOrdenEnvio
-  getAndreaniCommercialSettings?: () => Promise<AndreaniCommercialSettings>
+  getAndreaniOperationsSettings?: () => Promise<AndreaniOperationsSettings>
 }
 
 export interface ClaimShipmentCreationResult {
@@ -343,9 +342,10 @@ async function prepareClaimShipment(
   env: NodeJS.ProcessEnv,
   dependencies: ClaimShipmentCreationDependencies,
 ): Promise<PreparedClaimShipment> {
-  const settings = await (dependencies.getAndreaniCommercialSettings ?? getAndreaniCommercialSettings)()
-    .catch(() => DEFAULT_ANDREANI_COMMERCIAL_SETTINGS)
-  if (!settings.enabled) throw new AndreaniError("PROVIDER_DISABLED", ANDREANI_PROVIDER_DISABLED_MESSAGE)
+  // Cambios, devoluciones y reenvíos pertenecen a ventas ya hechas: no dependen de la venta de Andreani.
+  const operations = await (dependencies.getAndreaniOperationsSettings ?? getAndreaniOperationsSettings)()
+    .catch(() => ({ suspended: true }))
+  if (operations.suspended) throw new AndreaniError("PROVIDER_DISABLED", ANDREANI_OPERATIONS_SUSPENDED_MESSAGE)
   const contracts = resolveAndreaniClaimContracts(env)
   assertAndreaniProdShipmentCreationAuthorized(contracts.shipment.environment, env)
   const { data, error } = await admin.from("ordenes").select(ANDREANI_ORDER_SELECT).eq("id", claim.order_id).maybeSingle()

@@ -32,6 +32,7 @@ import {
   type LocalDeliverySettings,
 } from "../shipping/local-delivery.ts"
 import { getLocalDeliverySettings } from "../shipping/local-delivery-settings.ts"
+import { applyLocalSuspension, assertCheckoutModalityEnabled, assertLocalDestinationInCatalog } from "../shipping/multicarrier/storefront.ts"
 import { parseArgentineStreetAddress } from "../andreani/address-parsing.ts"
 import {
   ANDREANI_EMAIL_MAX_LENGTH,
@@ -710,7 +711,12 @@ export function normalizeCheckoutOrderShipping({
   // Envío BEYONIX: reglas propias e independientes de la bonificación de
   // Andreani; el saldo a favor nunca lo vuelve gratis.
   if (isLocalDeliveryProvider(shipping?.provider)) {
-    return normalizeLocalDeliveryShipping(shipping, customer?.cpDestino, productsTotal, localDelivery)
+    return normalizeLocalDeliveryShipping(
+      shipping,
+      { provincia: customer?.provincia, localidad: customer?.localidad, cpDestino: customer?.cpDestino },
+      productsTotal,
+      localDelivery,
+    )
   }
   return normalizeCheckoutShipping(
     shipping,
@@ -735,7 +741,9 @@ export function normalizeCheckoutOrderShipping({
 export function loadCheckoutLocalDeliverySettings(
   shipping: CheckoutOrderShippingInput | null | undefined,
 ): Promise<LocalDeliverySettings | null> {
-  return isLocalDeliveryProvider(shipping?.provider) ? getLocalDeliverySettings() : Promise.resolve(null)
+  return isLocalDeliveryProvider(shipping?.provider)
+    ? getLocalDeliverySettings().then((settings) => applyLocalSuspension(settings))
+    : Promise.resolve(null)
 }
 
 /**
@@ -750,6 +758,8 @@ export async function resolveCheckoutOrderShippingBranch(
   dependencies?: Parameters<typeof resolveVerifiedAndreaniBranch>[2],
   correoDependencies?: Parameters<typeof resolveVerifiedCorreoArgentinoBranch>[2] & Parameters<typeof assertCorreoArgentinoEnabled>[0],
 ): Promise<VerifiedCheckoutShippingBranch | null> {
+  await assertCheckoutModalityEnabled(shipping)
+  await assertLocalDestinationInCatalog(shipping, { provincia: customer?.provincia, localidad: customer?.localidad, cpDestino: customer?.cpDestino })
   if (shipping?.provider === "correo_argentino") {
     return resolveCorreoArgentinoOrderBranch(shipping, customer, correoDependencies)
   }

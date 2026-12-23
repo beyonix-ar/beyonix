@@ -480,6 +480,8 @@ export interface SupabasePedido {
   dispatch_progress?: DispatchProgress | null
   /** Calculado por el servidor (Envío BEYONIX): resultado del cadete, retorno y reserva. */
   local_delivery_outcome?: CustomerLocalDeliveryOutcome | null
+  /** Plazo definitivo de Envío BEYONIX desde la acreditación (sólo con Transportistas activo). */
+  local_delivery_estimate?: string
   /** Archivo de pedidos (fuera del listado operativo; nunca implica borrado). */
   archived_at?: string | null
   archived_by?: string | null

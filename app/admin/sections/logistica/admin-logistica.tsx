@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { Calculator, ChevronDown, FileUp, PackageSearch } from "lucide-react"
+import { Calculator, ChevronDown, FileUp, PackageSearch, Truck } from "lucide-react"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 
@@ -106,7 +106,7 @@ export function AdminLogistica() {
       <AdminPageHeader
         title="Logística"
         description="Seguimiento de envíos Andreani, costos y conciliación en el período seleccionado."
-        actions={<Link href="/admin/logistica/correo-argentino" className="inline-flex items-center gap-1.5 text-sm font-bold text-beyonix-cyan hover:text-white"><Calculator className="size-4" />Simulador Correo Argentino</Link>}
+        actions={<div className="flex flex-wrap gap-x-5 gap-y-2"><Link href="/admin/logistica/transportistas" className="inline-flex items-center gap-1.5 text-sm font-bold text-beyonix-cyan hover:text-white"><Truck className="size-4" />Transportistas</Link><Link href="/admin/logistica/correo-argentino" className="inline-flex items-center gap-1.5 text-sm font-bold text-beyonix-cyan hover:text-white"><Calculator className="size-4" />Simulador Correo Argentino</Link></div>}
       />
       {forbidden ? <p role="alert" className="text-sm font-bold text-red-300">Sólo Admin puede ver la logística.</p> : null}
       <div className="flex flex-wrap items-end justify-between gap-4 rounded-2xl border border-beyonix-blue-light/16 bg-[rgba(3,7,13,0.72)] p-4 sm:p-5">

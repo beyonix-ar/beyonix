@@ -1,10 +1,12 @@
 import { getPublicCheckoutCarriers } from "@/lib/correo-argentino/checkout-quote"
 import { getSiteSettings, isFailedReadFallbackSiteSettings } from "@/lib/site-settings"
+import { getPublicShippingExperience } from "@/lib/shipping/multicarrier/storefront"
 
 export async function GET() {
-  const [settings, checkoutCarriers] = await Promise.all([getSiteSettings(), getPublicCheckoutCarriers()])
+  // Con las banderas de Transportistas apagadas es undefined y la respuesta no cambia.
+  const [settings, checkoutCarriers, shippingExperience] = await Promise.all([getSiteSettings(), getPublicCheckoutCarriers(), getPublicShippingExperience()])
 
-  return Response.json({ settings: { ...settings, checkoutCarriers } }, {
+  return Response.json({ settings: { ...settings, checkoutCarriers, shippingExperience } }, {
     // La deduplicación vive en el cliente durante 15 s. Evitamos una segunda
     // capa HTTP con contenido stale porque podía sobrevivir a un PATCH
     // administrativo y mantener cálculos visibles obsoletos durante 120 s.

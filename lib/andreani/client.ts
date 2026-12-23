@@ -1,3 +1,4 @@
+import type { QuoteFailureReason } from "../shipping/quote-failure.ts"
 import "server-only"
 
 import { createHash } from "node:crypto"
@@ -42,6 +43,7 @@ import {
   IncompleteProductLogisticsError,
   resolveProductLogistics,
 } from "../shipping/product-logistics.ts"
+import { createSharedRequests } from "../async/shared-requests.ts"
 import { ProductLogisticsValidationError } from "../shipping/logistics-validation.ts"
 import {
   ANDREANI_B2C_MAX_PACKAGE_WEIGHT_KG,
@@ -102,6 +104,8 @@ export interface AndreaniClientOptions {
   env?: NodeJS.ProcessEnv
   fetch?: typeof fetch
   timeoutMs?: number
+  /** Quien pidió la operación dejó de esperarla: corta las solicitudes en curso de esta instancia. */
+  signal?: AbortSignal
   now?: () => number
   productionAccess?: AndreaniProductionAccess
 }
@@ -112,6 +116,8 @@ interface RequestOptions {
   headers?: HeadersInit
   body?: unknown
   responseType?: "json" | "binary" | "authentication"
+  /** Por defecto, el de la instancia. */
+  signal?: AbortSignal
 }
 
 interface CachedToken {
@@ -130,7 +136,7 @@ export interface AndreaniAuthenticationOptions {
 }
 
 const tokenCache = new Map<string, CachedToken>()
-const authenticationRequests = new Map<string, Promise<string>>()
+const authenticationRequests = createSharedRequests<string>()
 const trackingCycles = new Set<string>(ANDREANI_TRACKING_CYCLES)
 const trackingEvents = new Set<string>(ANDREANI_TRACKING_EVENTS)
 let testRequest: Promise<AndreaniConnectionTestResult> | null = null
@@ -292,6 +298,8 @@ export class AndreaniError extends Error {
   readonly status: number | null
   readonly retryable: boolean
   readonly requestId: string | null
+  /** Sólo clasificación interna de cotizaciones: no se serializa ni se muestra. */
+  readonly reason: QuoteFailureReason | null
 
   constructor(
     code: AndreaniErrorCode,
@@ -300,6 +308,7 @@ export class AndreaniError extends Error {
       status?: number | null
       retryable?: boolean
       requestId?: string | null
+      reason?: QuoteFailureReason
     } = {},
   ) {
     super(message)
@@ -308,6 +317,7 @@ export class AndreaniError extends Error {
     this.status = options.status ?? null
     this.retryable = options.retryable ?? false
     this.requestId = options.requestId ?? null
+    this.reason = options.reason ?? null
   }
 
   toJSON(): AndreaniSafeError {
@@ -1383,6 +1393,7 @@ export class AndreaniClient {
   private readonly config: AndreaniResolvedConfig
   private readonly fetchImpl: typeof fetch
   private readonly timeoutMs: number
+  private readonly signal?: AbortSignal
   private readonly now: () => number
   private readonly developmentLogs: boolean
   private readonly productionAccess?: AndreaniClientOptions["productionAccess"]
@@ -1397,6 +1408,7 @@ export class AndreaniClient {
     }
     this.fetchImpl = options.fetch ?? fetch
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    this.signal = options.signal
     this.now = options.now ?? Date.now
     this.developmentLogs = (options.env ?? process.env).NODE_ENV === "development"
   }
@@ -1478,6 +1490,8 @@ export class AndreaniClient {
       headers.set("x-authorization-token", await this.authenticate())
     }
 
+    const cancellation = options.signal ?? this.signal
+    cancellation?.throwIfAborted()
     const startedAt = this.now()
     const controller = new AbortController()
     const timeout = setTimeout(() => controller.abort(), this.timeoutMs)
@@ -1496,7 +1510,7 @@ export class AndreaniClient {
         method,
         headers,
         body: options.body === undefined ? undefined : JSON.stringify(options.body),
-        signal: controller.signal,
+        signal: cancellation ? AbortSignal.any([controller.signal, cancellation]) : controller.signal,
         cache: "no-store",
         redirect: "error",
       })
@@ -1576,6 +1590,8 @@ export class AndreaniClient {
 
       return { response, payload: assertJsonResponse(payload) }
     } catch (error) {
+      // Cancelada por quien la pidió: no es un tiempo agotado ni una falla de Andreani.
+      if (cancellation?.aborted) throw cancellation.reason
       if (this.developmentLogs) {
         const safeError = normalizeAndreaniError(error)
         console.info("[Andreani] error", {
@@ -1617,10 +1633,7 @@ export class AndreaniClient {
       return cached.value
     }
 
-    const pending = authenticationRequests.get(this.cacheKey)
-    if (pending) return pending
-
-    const request = (async () => {
+    return authenticationRequests.run(this.cacheKey, async (signal) => {
       if (this.developmentLogs) {
         console.info("[Andreani] authentication", {
           environment: this.config.environment,
@@ -1635,6 +1648,7 @@ export class AndreaniClient {
         method: "GET",
         headers: { Authorization: `Basic ${credentials}` },
         responseType: "authentication",
+        signal,
       })
       const authentication = readAuthenticationResponse(payload, response)
       tokenCache.set(this.cacheKey, {
@@ -1642,14 +1656,7 @@ export class AndreaniClient {
         expiresAt: this.now() + TOKEN_TTL_MS,
       })
       return authentication.token
-    })()
-
-    authenticationRequests.set(this.cacheKey, request)
-    try {
-      return await request
-    } finally {
-      authenticationRequests.delete(this.cacheKey)
-    }
+    }, this.signal)
   }
 
   async testConnection() {

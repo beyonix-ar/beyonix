@@ -6,6 +6,7 @@ import { FilePlus2, Minus, PackagePlus, Plus, RotateCcw, Save, Search, Trash2 } 
 import { adminControlClassName, AdminButton, AdminInfoBlock, AdminModal, AdminSection, AdminSelect } from "@/app/admin/components/admin-controls"
 import type { OverviewResponse, QuoteResponse, SaveSimulationResponse } from "@/lib/correo-argentino/simulator/api-types"
 import { compareWithObservation, formatDeviation } from "@/lib/correo-argentino/simulator/calibration"
+import { coverageNotice } from "@/lib/correo-argentino/simulator/evidence"
 import { CORREO_ARGENTINO_PROVINCE_CODES } from "@/lib/correo-argentino/provinces"
 import {
   CORREO_SIM_DELIVERY_MODE_LABELS,
@@ -31,6 +32,7 @@ import {
 } from "@/lib/correo-argentino/simulator/scenario-state"
 import {
   adminJson,
+  defaultTariffId,
   errorMessage,
   formatCents,
   formatGrams,
@@ -41,9 +43,12 @@ import {
   parseInteger,
   percentToBp,
   pesosToCents,
+  provinceFromTariff,
   RequestError,
   SIM_API,
 } from "./correo-sim-client"
+import { CoveragePending, EvidenceNote } from "./coverage-table"
+import { RegisterQuoteButton } from "./register-quote"
 import { KeyValue, StatusBadge } from "./sim-ui"
 
 const PROVINCES = Object.entries(CORREO_ARGENTINO_PROVINCE_CODES)
@@ -81,10 +86,15 @@ interface InContext<T> { context: string; value: T }
 /** Transición que descarta datos cargados: se aplica sólo si el administrador confirma. */
 interface PendingTransition { losses: string[]; run: () => void }
 
-export function SimulatorTab({ overview, onSaved }: { overview: OverviewResponse; onSaved: () => Promise<void> }) {
+export function SimulatorTab({ overview, onSaved, readyTariff = null, onEvidenceSaved = onSaved }: { overview: OverviewResponse; onSaved: () => Promise<void>; readyTariff?: { id: string; at: number } | null; onEvidenceSaved?: () => Promise<void> }) {
   const today = overview.today
   const selectable = overview.tariffs.filter((tariff) => tariff.status !== "archived")
-  const [tariffId, setTariffId] = useState(overview.settings.activeTariffVersionId ?? selectable[0]?.id ?? "")
+  const [tariffId, setTariffId] = useState(readyTariff?.id ?? defaultTariffId(overview) ?? "")
+  const [seenReady, setSeenReady] = useState(readyTariff)
+  if (readyTariff !== seenReady) {
+    setSeenReady(readyTariff)
+    if (readyTariff) setTariffId(readyTariff.id)
+  }
   // Escenario y política experimental en un solo estado: se cambian juntos (F-01).
   const [session, setSession] = useState<SimulationSession>(() => initialSession(today))
   const [pendingTransition, setPendingTransition] = useState<PendingTransition | null>(null)
@@ -328,7 +338,10 @@ export function SimulatorTab({ overview, onSaved }: { overview: OverviewResponse
           <div><span className="mb-1 block text-10px font-black uppercase tracking-wider text-white/55">Provincia de destino</span>
             <AdminSelect title="Provincia de destino" value={destination.provinceCode} searchable onChange={(value) => apply({ type: "set_destination", patch: { provinceCode: value } })}>{PROVINCES.map(([code, name]) => <option key={code} value={code}>{name}</option>)}</AdminSelect>
           </div>
-          {input(destination.postalCode, (value) => apply({ type: "set_destination", patch: { postalCode: value } }), "Código postal", { inputMode: "text", placeholder: "1193" })}
+          {input(destination.postalCode, (value) => {
+            const known = provinceFromTariff(overview, tariffId, value)
+            apply({ type: "set_destination", patch: { postalCode: value, ...(known ? { provinceCode: known } : {}) } })
+          }, "Código postal", { inputMode: "text", placeholder: "1193" })}
           {input(destination.locality, (value) => apply({ type: "set_destination", patch: { locality: value } }), "Localidad (opcional)", { inputMode: "text" })}
           {selectedTariff ? <div className="flex items-end gap-2 pb-2 text-sm text-white/65">Estado: <StatusBadge status={selectedTariff.status} /></div> : null}
         </div>
@@ -445,7 +458,15 @@ export function SimulatorTab({ overview, onSaved }: { overview: OverviewResponse
           : !ready ? <p className="text-sm text-white/55">Completá tarifa, código postal y productos (o medidas manuales) para calcular.</p>
           : !result && !currentError ? <p role="status" className="text-sm text-white/60">Calculando…</p>
           : currentError ? <p role="alert" className="text-sm text-red-200">{currentError}</p>
-          : result ? <QuoteResultView result={result} quoting={quoting} /> : null}
+          : result ? <div className="space-y-4">
+            {current?.evidence ? <EvidenceNote evidence={current.evidence} /> : null}
+            <QuoteResultView result={result} quoting={quoting} />
+            {(result.parcel?.parcels ?? manualOverrides.parcels ?? 1) === 1 ? <RegisterQuoteButton overview={overview} onSaved={onEvidenceSaved} scenario={{
+              tariffId, service, deliveryMode, postalCode: request.destination.postalCode, provinceCode: destination.provinceCode, contentValueCents: result.declaredValueCents,
+              dims: result.parcel?.dims ?? (manualOverrides.lengthCm && manualOverrides.widthCm && manualOverrides.heightCm ? [manualOverrides.lengthCm, manualOverrides.widthCm, manualOverrides.heightCm] : null),
+              weightG: result.parcel?.realWeightG ?? manualOverrides.weightG,
+            }} /> : null}
+          </div> : null}
       </AdminSection>
 
       <AdminSection title="Comparar con MiCorreo y guardar" eyebrow="Calibración" compact>
@@ -542,10 +563,11 @@ const STATUS_LABELS: Record<QuoteResult["status"], string> = {
 export function QuoteResultView({ result, quoting = false }: { result: QuoteResult; quoting?: boolean }) {
   const price = result.price
   const parcel = result.parcel
+  const pending = coverageNotice(result)
   return (
     <div className={`space-y-4 ${quoting ? "opacity-70" : ""}`}>
       <p className={`text-sm font-black ${result.status === "quoted" ? "text-emerald-200" : "text-amber-200"}`}>{STATUS_LABELS[result.status]}{quoting ? " · recalculando…" : ""}</p>
-      {result.errors.length > 0 ? <ul className="space-y-1">{result.errors.map((issue) => <li key={issue.code} className="text-sm text-red-200">{issue.message}</li>)}</ul> : null}
+      {pending ? <CoveragePending message={pending} /> : result.errors.length > 0 ? <ul className="space-y-1">{result.errors.map((issue) => <li key={issue.code} className="text-sm text-red-200">{issue.message}</li>)}</ul> : null}
       {price ? (
         <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
           <KeyValue label="1 · Costo estimado Correo" value={formatCents(price.carrierCostCents)} help="Comparable con MiCorreo" />

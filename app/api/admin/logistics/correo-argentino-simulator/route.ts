@@ -47,6 +47,8 @@ export async function GET(request: Request) {
         rates: tariff.document.rates.length,
         errors: issues.filter((issue) => issue.level === "error").length,
         warnings: issues.filter((issue) => issue.level === "warning").length,
+        automatic: tariff.document.evidence?.baseline != null,
+        postalCodes: tariff.document.geoRules.flatMap((rule) => (rule.kind === "postal_code" && rule.postalCode && rule.provinceCode ? [{ postalCode: rule.postalCode, provinceCode: rule.provinceCode }] : [])),
       }
     })
 

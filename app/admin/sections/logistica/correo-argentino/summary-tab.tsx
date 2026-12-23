@@ -3,12 +3,11 @@
 import { AlertTriangle, Calculator, FileStack, MapPinned, Scale } from "lucide-react"
 
 import { AdminButton, AdminEmptyState, AdminSection, AdminStatCard } from "@/app/admin/components/admin-controls"
-import type { OverviewResponse } from "@/lib/correo-argentino/simulator/api-types"
 import { formatDeviation } from "@/lib/correo-argentino/simulator/calibration"
 import { CORREO_SIM_MODE_LABELS } from "@/lib/correo-argentino/simulator/types"
 import { formatBp, formatDateTime, formatDate } from "./correo-sim-client"
 import { StatusBadge } from "./sim-ui"
-import type { SimTab } from "./admin-correo-simulator"
+import { AutoTariff, type AutoTariffProps } from "./auto-tariff"
 
 /**
  * Valores de texto (no numéricos) en AdminStatCard: el tema agranda el valor
@@ -19,11 +18,13 @@ function TextValue({ children }: { children: string }) {
   return <span className="block text-lg leading-snug">{children}</span>
 }
 
-export function SummaryTab({ overview, onNavigate }: { overview: OverviewResponse; onNavigate: (tab: SimTab) => void }) {
+export function SummaryTab({ overview, onNavigate, onReady, onChanged }: AutoTariffProps) {
   const active = overview.tariffs.find((tariff) => tariff.id === overview.settings.activeTariffVersionId) ?? null
   const { observations } = overview
   return (
     <>
+      <AdminSection title="Tarifario PAQ.AR Clásico desde Rosario 17" compact description="Zonas, escalones, importes y parámetros listos a partir de cotizaciones reales de MiCorreo. Lo revisás antes de guardar."
+        actions={<AutoTariff overview={overview} onReady={onReady} onChanged={onChanged} onNavigate={onNavigate} />} />
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <AdminStatCard
           title="Estado del módulo"
@@ -69,8 +70,8 @@ export function SummaryTab({ overview, onNavigate }: { overview: OverviewRespons
           <AdminEmptyState
             icon={<FileStack className="size-6" />}
             title="Todavía no hay tarifas"
-            description="Creá un tarifario con los importes que verifiques en MiCorreo. No se precargan precios."
-            action={<AdminButton variant="primary" onClick={() => onNavigate("tarifas")}>Crear tarifa</AdminButton>}
+            description="Generá el tarifario automático o cargá uno propio."
+            action={<AdminButton onClick={() => onNavigate("tarifas")}>Cargar a mano</AdminButton>}
           />
         ) : (
           <div className="relative overflow-x-auto rounded-xl border border-white/8">

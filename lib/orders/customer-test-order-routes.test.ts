@@ -125,6 +125,7 @@ const EXPLICIT_MOCKS: Record<string, string> = {
     export const submitCustomerClaim = () => { throw new Error("stub submitCustomerClaim") }`,
   "@/lib/orders/transfer-expiration": "export const expireOverdueTransferOrders = async () => {}\nexport const expireTransferOrderIfNeeded = async (_admin, order) => order",
   "@/lib/orders/customer-order-audit-view": "export const toCustomerSafeOrderAuditEvents = (events) => events ?? []",
+  "@/lib/shipping/multicarrier/storefront": "export const localDeliveryEstimates = async () => new Map()",
   "@/lib/orders/dispatch-cutoff-server": "export const attachDispatchCutoff = async (_admin, orders) => orders",
   "@/lib/orders/local-delivery-outcomes-server": "export const attachCustomerLocalDeliveryOutcomes = async (_admin, orders) => orders",
   "@/lib/orders/transfer-reservation-window": "export const attachTransferReservationDeadlines = async (_admin, orders) => orders\nexport const loadTransferReservationDeadline = async () => null\nexport const isTransferReservationActive = () => true",

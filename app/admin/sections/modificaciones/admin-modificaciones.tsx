@@ -66,8 +66,11 @@ interface SettingsResponse {
   shippingQuote?: ShippingQuoteSettings
   /** Incluye el costo interno por entrega (sólo Admin). */
   localDelivery?: LocalDeliverySettings
+  /** Versión leída: el guardado se rechaza si otra persona la cambió. */
+  localDeliveryVersion?: string | null
   /** Transportistas: principal, estado y disponibilidad (sólo Admin). */
   shippingCarriers?: ShippingCarriersOverview
+  code?: string
   error?: string
 }
 
@@ -78,6 +81,7 @@ interface SettingsPatch {
   pricing?: PricingSettings
   shippingQuote?: ShippingQuoteSettings
   localDelivery?: LocalDeliverySettings
+  localDeliveryVersion?: string | null
   shippingCarriers?: ShippingCarriersSettings
 }
 
@@ -111,14 +115,16 @@ export function AdminModificaciones() {
   const [mercadoPagoCosts, setMercadoPagoCosts] = useState<MercadoPagoCostsOverview | null>(null)
   const [shippingQuote, setShippingQuote] = useState<ShippingQuoteSettings>(DEFAULT_SHIPPING_QUOTE_SETTINGS)
   const [localDelivery, setLocalDelivery] = useState<LocalDeliverySettings>(DEFAULT_LOCAL_DELIVERY_SETTINGS)
+  const [localDeliveryVersion, setLocalDeliveryVersion] = useState<string | null | undefined>(undefined)
   const [shippingCarriers, setShippingCarriers] = useState<ShippingCarriersOverview | null>(null)
   const [loading, setLoading] = useState(true)
   const [loaded, setLoaded] = useState(false)
   const [loadError, setLoadError] = useState("")
   const [savingSection, setSavingSection] = useState<SectionId | null>(null)
   const [feedback, setFeedback] = useState<Partial<Record<SectionId, ConfigFeedback>>>({})
-  // Cada bloque edita un borrador propio; al cargar o guardar su versión
-  // cambia y el borrador se reinicia con los valores confirmados por el server.
+  // Cada bloque edita un borrador propio. Al cargar o guardar ESE bloque se
+  // reinicia con lo que confirmó el server; si los valores llegan por otro
+  // guardado, useConfigEditing los sincroniza o muestra el conflicto.
   const [versions, setVersions] = useState<Record<SectionId, number>>({
     stock: 0,
     shipping: 0,
@@ -140,7 +146,10 @@ export function AdminModificaciones() {
     setSettings(toAdminSettings(data.settings ?? {}))
     if (data.mercadoPagoCosts) setMercadoPagoCosts(data.mercadoPagoCosts)
     if (data.shippingQuote) setShippingQuote(data.shippingQuote)
-    if (data.localDelivery) setLocalDelivery(data.localDelivery)
+    if (data.localDelivery) {
+      setLocalDelivery(data.localDelivery)
+      setLocalDeliveryVersion(data.localDeliveryVersion)
+    }
     if (data.shippingCarriers) setShippingCarriers(data.shippingCarriers)
   }
 
@@ -181,6 +190,19 @@ export function AdminModificaciones() {
     void loadSettings()
   }, [])
 
+  /** Valores actuales sin tocar los borradores abiertos. */
+  const refreshSettings = async (token: string) => {
+    try {
+      const response = await fetch("/api/admin/settings", { signal: AbortSignal.timeout(25_000), headers: { Authorization: `Bearer ${token}` } })
+      const data = (await response.json()) as SettingsResponse
+      if (!response.ok || !data.settings?.shipping) return false
+      applyResponse(data)
+      return true
+    } catch {
+      return false
+    }
+  }
+
   const saveSection = async (section: SectionId, patch: SettingsPatch) => {
     if (!loaded || loading || savingSection) return
     setSavingSection(section)
@@ -204,9 +226,15 @@ export function AdminModificaciones() {
       const data = (await response.json()) as SettingsResponse
 
       if (!response.ok || !data.settings?.shipping) {
+        // Rechazo por versión: el borrador queda y se traen los valores actuales para compararlos.
+        const text = data.code === "LOCAL_DELIVERY_CHANGED"
+          ? await refreshSettings(token)
+            ? "Otra persona cambió este bloque mientras editabas. No se guardó nada: revisá los valores actuales y volvé a guardar."
+            : "Otra persona cambió este bloque mientras editabas y no pudimos traer los valores actuales. No se guardó nada y tu borrador sigue acá: volvé a intentar."
+          : data.error ?? "No se pudo guardar este bloque."
         setFeedback((current) => ({
           ...current,
-          [section]: { tone: "danger", text: data.error ?? "No se pudo guardar este bloque." },
+          [section]: { tone: "danger", text },
         }))
         return
       }
@@ -295,8 +323,9 @@ export function AdminModificaciones() {
           <LocalDeliverySection
             key={`local-delivery-${versions.localDelivery}`}
             saved={localDelivery}
+            version={localDeliveryVersion}
             {...sectionProps("localDelivery")}
-            onSave={(next) => void saveSection("localDelivery", { localDelivery: next })}
+            onSave={(next, version) => void saveSection("localDelivery", { localDelivery: next, ...(version === undefined ? {} : { localDeliveryVersion: version }) })}
           />
           <PricingSection
             key={`pricing-${versions.pricing}`}

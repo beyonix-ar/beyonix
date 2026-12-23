@@ -54,6 +54,8 @@ export interface CheckoutQuoteDestinationInput {
 export interface CheckoutQuoteRawOption {
   type?: string
   price?: number
+  /** Importe final calculado por el servidor (con la bonificación vigente). */
+  costCharged?: number
   quoteToken?: string
   branches?: AndreaniBranchWithDistance[]
 }
@@ -72,6 +74,7 @@ export interface CorreoArgentinoQuoteRawOption {
   service?: string
   type?: string
   price?: number
+  costCharged?: number
   quoteToken?: string
   deliveryDays?: { min?: number | null; max?: number | null }
   branches?: CorreoArgentinoQuoteRawBranch[]

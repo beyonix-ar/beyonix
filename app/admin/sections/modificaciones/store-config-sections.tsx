@@ -30,6 +30,7 @@ import { AdminSecondaryButton, AdminSelect, AdminTextInput } from "../../compone
 import { AdminHelpTip } from "../../components/admin-help-tip"
 import {
   ConfigChip,
+  ConfigConflictNotice,
   ConfigDisclosure,
   ConfigEditActions,
   ConfigSection,
@@ -110,6 +111,10 @@ function PercentInput({
   )
 }
 
+/** Importes y porcentajes del borrador (texto) como se leen en pantalla. */
+const amountText = (value: string) => formatARS(parseAmount(value))
+const percentText = (value: string) => formatPercent(parsePercentage(value))
+
 // ─────────────────────────────────────────────────────────────
 // Stock
 // ─────────────────────────────────────────────────────────────
@@ -164,13 +169,14 @@ export function StockSection({ saved, disabled, saving, feedback, onSave }: Conf
           dirty={dirty}
           saving={saving}
           disabled={disabled}
-          canSave={!invalid}
+          canSave={!invalid && !block.conflict}
           onEdit={block.start}
           onCancel={block.cancel}
           onSave={() => onSave(next)}
         />
       }
     >
+      <ConfigConflictNotice block={block} labels={{ critical: { label: "Crítico hasta" }, low: { label: "Bajo hasta" } }} />
       <ConfigValueList>
         <ConfigValueRow label="Crítico" tone="danger" editing={block.editing} data-stock-state="critical">
           {block.editing ? stockInput("Crítico", "critical") : criticalValue > 0 ? `1 a ${criticalValue}` : "Sin rango"}
@@ -231,10 +237,18 @@ export function ShippingSection({ saved, disabled, saving, feedback, onSave }: C
           disabled={disabled}
           onEdit={block.start}
           onCancel={block.cancel}
+          canSave={!block.conflict}
           onSave={() => onSave(next)}
         />
       }
     >
+      <ConfigConflictNotice block={block} labels={{
+        defaultCost: { label: "Costo predeterminado", format: amountText },
+        minAmount: { label: "Compra mínima", format: amountText },
+        bonusMax: { label: "Bonificación máxima", format: amountText },
+        baseSubsidy: { label: "Bonificación base", format: amountText },
+        mode: { label: "Estado", format: (mode) => (mode === "full" ? "Activa" : "Desactivada") },
+      }} />
       <p data-shipping-summary className="admin-config-callout mb-2 px-2.5 py-1.5 text-sm leading-5 text-white/80">
         {active ? (
           <>
@@ -368,10 +382,12 @@ export function PricingSection({ saved, disabled, saving, feedback, onSave }: Co
           disabled={disabled}
           onEdit={block.start}
           onCancel={block.cancel}
+          canSave={!block.conflict}
           onSave={() => onSave(next)}
         />
       }
     >
+      <ConfigConflictNotice block={block} labels={{ transferDiscount: { label: "Transferencia", format: percentText }, taxesIncidence: { label: "Impuestos nacionales", format: percentText } }} />
       <ConfigValueList>
         <ConfigValueRow label="Transferencia" editing={editing}>
           {editing ? (
@@ -447,10 +463,12 @@ export function CustomerCreditSection({
           disabled={disabled}
           onEdit={block.start}
           onCancel={block.cancel}
+          canSave={!block.conflict}
           onSave={() => onSave(next)}
         />
       }
     >
+      <ConfigConflictNotice block={block} labels={{ surcharge: { label: "Recargo", format: percentText }, minimum: { label: "Importe mínimo", format: amountText } }} />
       <ConfigValueList>
         <ConfigValueRow label="Recargo" editing={editing}>
           {editing ? (
@@ -524,13 +542,14 @@ export function ShippingQuoteSection({ saved, disabled, saving, feedback, onSave
           dirty={dirty}
           saving={saving}
           disabled={disabled}
-          canSave={!invalid}
+          canSave={!invalid && !block.conflict}
           onEdit={block.start}
           onCancel={block.cancel}
           onSave={() => markupPercent !== null && onSave({ logisticsMarkupPercent: markupPercent })}
         />
       }
     >
+      <ConfigConflictNotice block={block} labels={{ markup: { label: "Recargo logístico", format: (value) => `${value}%` } }} />
       <p className="mb-2 text-12px leading-4 text-white/62">{MARKUP_HELP}</p>
       <ConfigValueList>
         <ConfigValueRow
@@ -570,7 +589,14 @@ export function ShippingQuoteSection({ saved, disabled, saving, feedback, onSave
 // Envío BEYONIX (entrega local)
 // ─────────────────────────────────────────────────────────────
 
-export function LocalDeliverySection({ saved, disabled, saving, feedback, onSave }: ConfigSectionProps<LocalDeliverySettings>) {
+interface LocalDeliverySectionProps extends Omit<ConfigSectionProps<LocalDeliverySettings>, "onSave"> {
+  /** Versión de `saved`; undefined si el servidor no la informa. */
+  version: string | null | undefined
+  /** Recibe la versión sobre la que se editó: el servidor rechaza el guardado si ya no es la vigente. */
+  onSave: (value: LocalDeliverySettings, version: string | null | undefined) => void
+}
+
+export function LocalDeliverySection({ saved, version, disabled, saving, feedback, onSave }: LocalDeliverySectionProps) {
   const block = useConfigEditing({
     enabled: saved.enabled,
     customerPrice: String(saved.customerPrice),
@@ -578,7 +604,7 @@ export function LocalDeliverySection({ saved, disabled, saving, feedback, onSave
     freeThreshold: String(saved.freeThreshold),
     postalCodes: saved.postalCodes,
     returnReservationDays: String(saved.returnReservationDays),
-  })
+  }, version)
   const { draft, editing } = block
   const [postalCodeDraft, setPostalCodeDraft] = useState("")
   const [postalCodeError, setPostalCodeError] = useState("")
@@ -642,13 +668,21 @@ export function LocalDeliverySection({ saved, disabled, saving, feedback, onSave
           dirty={dirty}
           saving={saving}
           disabled={disabled}
-          canSave={!validationError}
+          canSave={!validationError && !block.conflict}
           onEdit={block.start}
           onCancel={cancel}
-          onSave={() => onSave(next)}
+          onSave={() => onSave(next, block.version)}
         />
       }
     >
+      <ConfigConflictNotice block={block} labels={{
+        enabled: { label: "Estado", format: (enabled) => (enabled ? "Activado" : "Desactivado") },
+        customerPrice: { label: "Costo al cliente", format: amountText },
+        internalCost: { label: "Costo interno", format: amountText },
+        freeThreshold: { label: "Gratis desde", format: amountText },
+        postalCodes: { label: "Códigos postales", format: (codes) => codes.join(", ") || "Sin códigos postales" },
+        returnReservationDays: { label: "Días de reserva por devolución" },
+      }} />
       <p className="mb-2 text-12px leading-4 text-white/62">
         Entrega local propia para los códigos postales habilitados. Independiente de la bonificación de Andreani.
       </p>

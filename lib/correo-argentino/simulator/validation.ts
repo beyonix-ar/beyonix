@@ -12,9 +12,11 @@ import {
   CORREO_SIM_DELIVERY_MODES,
   CORREO_SIM_MAX_AMOUNT_CENTS,
   CORREO_SIM_SERVICES,
+  EVIDENCE_ROLES,
   GEO_RULE_KINDS,
   ROUNDING_METHODS,
   type CorreoSimService,
+  type EvidenceCase,
   type GeoRule,
   type InsuranceParams,
   type PackagingBox,
@@ -23,11 +25,12 @@ import {
   type ServiceLimits,
   type SimZone,
   type TariffDocument,
+  type TariffEvidence,
   type TariffMetadata,
   type TariffOrigin,
 } from "./types.ts"
 import { isValidVolumetricDivisor } from "./parcel.ts"
-import { isCalendarDate } from "./strict-values.ts"
+import { isCalendarDate, isIsoTimestamp } from "./strict-values.ts"
 import { normalizeLocality } from "./zones.ts"
 import { CORREO_ARGENTINO_PROVINCE_CODES } from "../provinces.ts"
 
@@ -45,6 +48,7 @@ export const TARIFF_LIMITS = {
   geoRules: 3_000,
   rates: 3_000,
   boxes: 40,
+  evidenceCases: 500,
   maxCents: CORREO_SIM_MAX_AMOUNT_CENTS,
   maxWeightG: 1_000_000,
   maxCm: 1_000,
@@ -283,6 +287,41 @@ function parseInsurance(value: unknown): InsuranceParams {
   }
 }
 
+export function parseEvidenceCase(value: unknown, path: string): EvidenceCase {
+  const source = obj(value, path)
+  const dims = arr(source.dims, `${path}.dims`, 3)
+  if (dims.length !== 3) throw new TariffValidationError(`${path}.dims`, "necesita largo, ancho y alto")
+  const [length, width, height] = dims.map((side, index) => num(side, `${path}.dims[${index}]`, 0, TARIFF_LIMITS.maxCm, { exclusiveMin: true }))
+  if (source.recordedAt != null && !isIsoTimestamp(source.recordedAt)) throw new TariffValidationError(`${path}.recordedAt`, "no es un instante válido")
+  return {
+    id: code(source.id, `${path}.id`),
+    role: oneOf(source.role, EVIDENCE_ROLES, `${path}.role`),
+    service: oneOf(source.service, CORREO_SIM_SERVICES, `${path}.service`),
+    deliveryMode: oneOf(source.deliveryMode, CORREO_SIM_DELIVERY_MODES, `${path}.deliveryMode`),
+    postalCode: postal(source.postalCode, `${path}.postalCode`, true) as string,
+    provinceCode: province(source.provinceCode, `${path}.provinceCode`, true) as string,
+    locality: cleanText(source.locality, `${path}.locality`, 120),
+    dims: [length, width, height],
+    weightG: int(source.weightG, `${path}.weightG`, 1, TARIFF_LIMITS.maxWeightG),
+    contentValueCents: optInt(source.contentValueCents, `${path}.contentValueCents`, 0, TARIFF_LIMITS.maxCents),
+    observedCents: int(source.observedCents, `${path}.observedCents`, 1, TARIFF_LIMITS.maxCents),
+    observedOn: parseDate(source.observedOn, `${path}.observedOn`),
+    source: cleanText(source.source, `${path}.source`, 200, { required: true }) as string,
+    notes: cleanText(source.notes, `${path}.notes`, 500),
+    estimatedCents: optInt(source.estimatedCents, `${path}.estimatedCents`, 1, TARIFF_LIMITS.maxCents),
+    recordedAt: isIsoTimestamp(source.recordedAt) ? source.recordedAt : null,
+    recordedBy: cleanText(source.recordedBy, `${path}.recordedBy`, 200),
+  }
+}
+
+function parseEvidence(value: unknown): TariffEvidence {
+  const source = obj(value, "evidence")
+  if (source.schemaVersion !== 1) throw new TariffValidationError("evidence.schemaVersion", "versión de esquema no soportada")
+  const cases = arr(source.cases, "evidence.cases", TARIFF_LIMITS.evidenceCases).map((item, index) => parseEvidenceCase(item, `evidence.cases[${index}]`))
+  if (new Set(cases.map((item) => item.id)).size !== cases.length) throw new TariffValidationError("evidence.cases", "hay cotizaciones con el mismo identificador")
+  return { schemaVersion: 1, baseline: source.baseline == null ? null : code(source.baseline, "evidence.baseline"), cases }
+}
+
 export function parseTariffDocument(value: unknown): TariffDocument {
   const source = obj(value, "document")
   if (source.schemaVersion !== 1) throw new TariffValidationError("schemaVersion", "versión de esquema no soportada")
@@ -298,6 +337,7 @@ export function parseTariffDocument(value: unknown): TariffDocument {
     packaging: parsePackaging(source.packaging),
     insurance: parseInsurance(source.insurance),
     multiParcelPolicy: "unsupported",
+    ...(source.evidence == null ? {} : { evidence: parseEvidence(source.evidence) }),
   }
 }
 

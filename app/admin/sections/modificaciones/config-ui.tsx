@@ -239,21 +239,125 @@ export function ConfigValueRow({
   )
 }
 
-/** Estado local de un bloque editable: lectura por defecto, borrador sólo al editar. */
-export function useConfigEditing<T>(initial: T) {
-  const [editing, setEditing] = useState(false)
-  const [draft, setDraft] = useState(initial)
+/** Valores guardados con la versión de la que salieron: siempre viajan juntos. */
+interface ConfigSnapshot<T> {
+  value: T
+  version: string | null | undefined
+}
+
+interface ConfigDraft<T> {
+  /** Valores y versión sobre los que se empezó a editar. */
+  base: ConfigSnapshot<T>
+  draft: T
+}
+
+export interface ConfigConflict<T> {
+  draft: T
+  current: T
+  /** Campos en los que el borrador difiere de lo guardado ahora; `keeps` = qué queda con "Mantener mis cambios". */
+  fields: Array<{ key: keyof T; keeps: "draft" | "current" }>
+}
+
+const sameValue = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right)
+
+/**
+ * Borrador vigente frente a lo guardado ahora. Sin cambios propios (o si ya
+ * coincide) pasa entero a los valores y la versión actuales; con cambios
+ * propios y otros valores guardados conserva su base: es un conflicto.
+ */
+function resolveDraft<T>(edit: ConfigDraft<T>, current: ConfigSnapshot<T>): ConfigDraft<T> & { conflict: boolean } {
+  if (sameValue(edit.draft, edit.base.value)) return { base: current, draft: current.value, conflict: false }
+  if (sameValue(edit.base.value, current.value) || sameValue(edit.draft, current.value)) return { base: current, draft: edit.draft, conflict: false }
+  return { ...edit, conflict: true }
+}
+
+/**
+ * Estado local de un bloque editable: lectura por defecto, borrador sólo al
+ * editar. En lectura siempre se muestra lo guardado; `version` es la de los
+ * valores sobre los que se armó el borrador, nunca la de una lectura posterior.
+ */
+export function useConfigEditing<T extends object>(saved: T, savedVersion?: string | null) {
+  const [edit, setEdit] = useState<ConfigDraft<T> | null>(null)
+  const [discarded, setDiscarded] = useState<ConfigDraft<T> | null>(null)
+  const current: ConfigSnapshot<T> = { value: saved, version: savedVersion }
+  const resolved = edit ? resolveDraft(edit, current) : { base: current, draft: saved, conflict: false }
+  const keys = Object.keys(saved) as Array<keyof T>
+  const conflict: ConfigConflict<T> | null = resolved.conflict ? {
+    draft: resolved.draft,
+    current: saved,
+    fields: keys.filter((key) => !sameValue(resolved.draft[key], saved[key]))
+      .map((key) => ({ key, keeps: sameValue(resolved.draft[key], resolved.base.value[key]) ? "current" : "draft" })),
+  } : null
   return {
-    editing,
-    draft,
-    setField: <K extends keyof T>(key: K, value: T[K]) => setDraft((current) => ({ ...current, [key]: value })),
-    start: () => setEditing(true),
+    editing: edit !== null,
+    draft: resolved.draft,
+    version: resolved.base.version,
+    conflict,
+    canRecover: discarded !== null && !resolved.conflict,
+    setField: <K extends keyof T>(key: K, value: T[K]) => setEdit((previous) => {
+      if (!previous) return previous
+      const { base, draft } = resolveDraft(previous, current)
+      return { base, draft: { ...draft, [key]: value } }
+    }),
+    start: () => {
+      setDiscarded(null)
+      setEdit({ base: current, draft: saved })
+    },
     /** Descarta los cambios locales y vuelve a lectura (no toca otros bloques). */
     cancel: () => {
-      setDraft(initial)
-      setEditing(false)
+      setDiscarded(null)
+      setEdit(null)
+    },
+    /** Lleva a los valores actuales sólo los campos que se editaron. No guarda. */
+    keepMine: () => setEdit((previous) => previous && {
+      base: current,
+      draft: Object.fromEntries(keys.map((key) => [key, sameValue(previous.draft[key], previous.base.value[key]) ? saved[key] : previous.draft[key]])) as T,
+    }),
+    /** Toma los valores actuales; el borrador se puede recuperar mientras se edita. */
+    useCurrent: () => {
+      setDiscarded(edit)
+      setEdit({ base: current, draft: saved })
+    },
+    recover: () => {
+      setEdit(discarded)
+      setDiscarded(null)
     },
   }
+}
+
+/** Etiqueta y formato de cada campo del borrador, para comparar en un conflicto. */
+export type ConfigFieldLabels<T> = { [K in keyof T]: { label: string; format?: (value: T[K]) => string } }
+
+/** Otra persona cambió el bloque mientras se editaba: diferencias y decisión explícita. */
+export function ConfigConflictNotice<T extends object>({ block, labels }: { block: ReturnType<typeof useConfigEditing<T>>; labels: ConfigFieldLabels<T> }) {
+  const { conflict } = block
+  if (!conflict) {
+    return block.canRecover ? (
+      <p className="mb-2 flex flex-wrap items-center gap-2 text-12px leading-5 text-white/72">
+        Estás viendo los valores actuales.
+        <AdminSecondaryButton type="button" size="sm" onClick={block.recover} data-conflict-recover>Recuperar mi borrador</AdminSecondaryButton>
+      </p>
+    ) : null
+  }
+  const text = <K extends keyof T>(key: K, value: T[K]) => labels[key].format?.(value) ?? String(value)
+  return (
+    <div role="alert" className="admin-config-callout mb-2 space-y-2 px-2.5 py-2 text-12px leading-5 text-white/80" data-config-conflict>
+      <p className="font-bold">Estos valores cambiaron mientras editabas. Tu borrador está intacto y no se guardó nada.</p>
+      <dl className="space-y-1">
+        {conflict.fields.map(({ key, keeps }) => (
+          <div key={String(key)} data-conflict-field={String(key)} data-conflict-keeps={keeps}>
+            <dt className="font-semibold">{labels[key].label}{keeps === "draft" ? " (editado por vos)" : ""}</dt>
+            <dd>Tu borrador: {text(key, conflict.draft[key])} · Valor actual: {text(key, conflict.current[key])}</dd>
+          </div>
+        ))}
+      </dl>
+      <p>“Mantener mis cambios” conserva sólo lo que editaste y toma el resto de los valores actuales. Después revisá y guardá.</p>
+      <div className="flex flex-wrap gap-2">
+        <AdminSecondaryButton type="button" size="sm" onClick={block.keepMine} data-conflict-keep>Mantener mis cambios</AdminSecondaryButton>
+        <AdminSecondaryButton type="button" size="sm" onClick={block.useCurrent} data-conflict-discard>Usar los valores actuales</AdminSecondaryButton>
+      </div>
+    </div>
+  )
 }
 
 /**

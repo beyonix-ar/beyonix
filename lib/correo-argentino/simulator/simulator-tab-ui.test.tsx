@@ -81,7 +81,7 @@ async function mountSimulatorTab() {
 
   const overview = {
     settings: { mode: "simulation" as const, activeTariffVersionId: TARIFF, rowVersion: 2, updatedAt: "2026-12-21T00:00:00Z" },
-    tariffs: [{ id: TARIFF, familyId: TARIFF, versionNumber: 1, name: "Tarifa de prueba", status: "published" as const, validFrom: "2026-01-01", validUntil: null, rowVersion: 2, updatedAt: "2026-12-01T00:00:00Z", publishedAt: "2026-12-01T00:00:00Z", zones: 4, geoRules: 3, rates: 5, errors: 0, warnings: 0 }],
+    tariffs: [{ id: TARIFF, familyId: TARIFF, versionNumber: 1, name: "Tarifa de prueba", status: "published" as const, validFrom: "2026-01-01", validUntil: null, rowVersion: 2, updatedAt: "2026-12-01T00:00:00Z", publishedAt: "2026-12-01T00:00:00Z", zones: 4, geoRules: 3, rates: 5, errors: 0, warnings: 0, postalCodes: [], automatic: false }],
     simulationsCount: 0,
     observations: { count: 0, meanDeviationBp: null, meanAbsolutePercentErrorBp: null },
     warnings: [],

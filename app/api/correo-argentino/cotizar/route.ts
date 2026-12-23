@@ -1,8 +1,9 @@
 import { NextResponse } from "next/server"
 
-import { createCheckoutShippingQuoteToken } from "@/lib/cart/checkout-shipping"
 import { normalizeCorreoArgentinoError } from "@/lib/correo-argentino/client"
 import { quoteCorreoArgentinoCheckout } from "@/lib/correo-argentino/checkout-quote"
+import { toPublicCorreoOptions } from "@/lib/shipping/multicarrier/public-options"
+import { filterEnabledModalities } from "@/lib/shipping/multicarrier/storefront"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 0
@@ -18,37 +19,8 @@ const NO_STORE_HEADERS = { "Cache-Control": "private, no-store, max-age=0" }
 export async function POST(request: Request) {
   try {
     const payload = await request.json()
-    const quoted = await quoteCorreoArgentinoCheckout(payload)
-    const now = Date.now()
-    const options = quoted.map((option) => {
-      const tokenOption = {
-        provider: option.provider,
-        service: option.service,
-        type: option.type,
-        price: option.price,
-        costCharged: option.costCharged,
-        pricing: option.pricing,
-        estimate: option.estimate,
-      }
-      const ttlMs = Math.max(1, option.validUntil - now)
-      const branches = option.type === "sucursal"
-        ? option.branches?.map((branch) => ({
-            ...branch,
-            quoteToken: createCheckoutShippingQuoteToken({ ...payload, sucursalId: branch.id }, tokenOption, { now, ttlMs }),
-          }))
-        : undefined
-      return {
-        service: option.service,
-        type: option.type,
-        price: option.price,
-        costCharged: option.costCharged,
-        deliveryDays: option.deliveryDays,
-        branches,
-        quoteToken: option.type === "sucursal"
-          ? branches?.[0]?.quoteToken
-          : createCheckoutShippingQuoteToken({ ...payload, sucursalId: null }, tokenOption, { now, ttlMs }),
-      }
-    })
+    const quoted = await filterEnabledModalities("correo_argentino", await quoteCorreoArgentinoCheckout(payload))
+    const options = toPublicCorreoOptions(payload, quoted)
     return NextResponse.json({ ok: true, options }, { headers: NO_STORE_HEADERS })
   } catch (error) {
     const safe = normalizeCorreoArgentinoError(error)

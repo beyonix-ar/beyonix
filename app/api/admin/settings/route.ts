@@ -19,7 +19,7 @@ import {
   parseLocalDeliverySettingsPatch,
   type LocalDeliverySettings,
 } from "@/lib/shipping/local-delivery"
-import { getLocalDeliverySettings } from "@/lib/shipping/local-delivery-settings"
+import { readLocalDeliverySettings, saveLocalDeliverySettings } from "@/lib/shipping/local-delivery-settings"
 import {
   buildShippingCarriersOverview,
   getShippingCarriersSettings,
@@ -56,11 +56,11 @@ function getCarrierContext() {
 // cada entrega nunca forma parte de la configuración pública.
 async function loadAdminSettings() {
   const carrierContext = getCarrierContext()
-  const [settings, mercadoPagoCosts, shippingQuote, localDelivery, carrierSettings] = await Promise.all([
+  const [settings, mercadoPagoCosts, shippingQuote, { settings: localDelivery, version: localDeliveryVersion }, carrierSettings] = await Promise.all([
     getSiteSettings({ fresh: true }),
     getMercadoPagoCostsOverview(),
     getShippingQuoteSettings(),
-    getLocalDeliverySettings(),
+    readLocalDeliverySettings(),
     getShippingCarriersSettings(carrierContext),
   ])
   const shippingCarriers = buildShippingCarriersOverview({
@@ -73,7 +73,7 @@ async function loadAdminSettings() {
     },
     localDeliveryEnabled: localDelivery.enabled,
   })
-  return { settings, mercadoPagoCosts, shippingQuote, localDelivery, shippingCarriers }
+  return { settings, mercadoPagoCosts, shippingQuote, localDelivery, localDeliveryVersion, shippingCarriers }
 }
 
 export async function GET(request: Request) {
@@ -91,11 +91,15 @@ export async function PATCH(request: Request) {
   let shippingQuoteChange: ShippingQuoteSettings | null = null
   let localDeliveryChange: LocalDeliverySettings | null = null
   let localDeliveryKeepsReservationDays = false
+  /** Versión que tenía a la vista quien edita; undefined = cliente anterior que no la informa. */
+  let localDeliveryVersion: string | null | undefined
   let shippingCarriersChange: ShippingCarriersSettings | null = null
   try {
     const body: unknown = await request.json()
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("invalid")
-    const { shippingQuote, localDelivery, shippingCarriers, ...rest } = body as Record<string, unknown>
+    const { shippingQuote, localDelivery, localDeliveryVersion: version, shippingCarriers, ...rest } = body as Record<string, unknown>
+    if (version !== undefined && version !== null && (typeof version !== "string" || !Number.isFinite(Date.parse(version)))) throw new Error("invalid")
+    localDeliveryVersion = version
     if (shippingQuote !== undefined) shippingQuoteChange = parseShippingQuoteSettingsPatch(shippingQuote)
     if (shippingCarriers !== undefined) {
       shippingCarriersChange = parseShippingCarriersSettingsPatch(shippingCarriers, getCarrierContext())
@@ -119,11 +123,11 @@ export async function PATCH(request: Request) {
   const [before, shippingQuoteBefore, localDeliveryBefore, shippingCarriersBefore] = await Promise.all([
     getSiteSettings({ fresh: true }),
     getShippingQuoteSettings(),
-    localDeliveryChange ? getLocalDeliverySettings() : Promise.resolve(null),
+    localDeliveryChange ? readLocalDeliverySettings() : Promise.resolve(null),
     shippingCarriersChange ? getShippingCarriersSettings(getCarrierContext()) : Promise.resolve(null),
   ])
   if (localDeliveryChange && localDeliveryBefore && localDeliveryKeepsReservationDays) {
-    localDeliveryChange = { ...localDeliveryChange, returnReservationDays: localDeliveryBefore.returnReservationDays }
+    localDeliveryChange = { ...localDeliveryChange, returnReservationDays: localDeliveryBefore.settings.returnReservationDays }
   }
 
   // Política de precio financiado: mientras un evento de financiación la
@@ -148,6 +152,26 @@ export async function PATCH(request: Request) {
   }
 
   const updatedAt = new Date().toISOString()
+  // Primero, porque es lo único que puede rechazarse por versión: en ese caso no se guarda nada más.
+  if (localDeliveryChange && localDeliveryBefore) {
+    let saved: boolean
+    try {
+      saved = await saveLocalDeliverySettings(auth.admin, {
+        settings: localDeliveryChange,
+        version: localDeliveryVersion === undefined ? localDeliveryBefore.version : localDeliveryVersion,
+        actorId: auth.user.id, updatedAt,
+      })
+    } catch {
+      return Response.json({ error: "No se pudo guardar la configuración." }, { status: 500 })
+    }
+    if (!saved) {
+      return Response.json({
+        code: "LOCAL_DELIVERY_CHANGED",
+        error: "Otra persona cambió Envío BEYONIX mientras editabas. Recargá la configuración para ver los valores actuales; no se guardó nada.",
+      }, { status: 409 })
+    }
+    invalidateSiteSettingsCache()
+  }
   if (policyChange) {
     const { error: policyError } = await auth.admin.rpc("set_financed_price_policy", {
       p_policy: normalizeFinancedPricePolicy(policyChange.value),
@@ -164,7 +188,6 @@ export async function PATCH(request: Request) {
   }
   const otherChanges: Array<{ key: string; value: unknown }> = changes.filter(({ field }) => field !== "financedPricePolicy")
   if (shippingQuoteChange) otherChanges.push({ key: SHIPPING_QUOTE_SETTINGS_KEY, value: shippingQuoteChange })
-  if (localDeliveryChange) otherChanges.push({ key: LOCAL_DELIVERY_SETTINGS_KEY, value: localDeliveryChange })
   if (shippingCarriersChange) otherChanges.push({ key: SHIPPING_CARRIERS_SETTINGS_KEY, value: shippingCarriersChange })
   const { error } = otherChanges.length ? await auth.admin.from("site_settings").upsert(
     otherChanges.map(({ key, value }) => ({
@@ -193,7 +216,7 @@ export async function PATCH(request: Request) {
     before_data: {
       ...Object.fromEntries(changes.map(({ field }) => [field, before[field]])),
       ...(shippingQuoteChange ? { shippingQuote: shippingQuoteBefore } : {}),
-      ...(localDeliveryChange ? { localDelivery: localDeliveryBefore } : {}),
+      ...(localDeliveryChange ? { localDelivery: localDeliveryBefore?.settings } : {}),
       ...(shippingCarriersChange ? { shippingCarriers: shippingCarriersBefore } : {}),
     },
     after_data: {

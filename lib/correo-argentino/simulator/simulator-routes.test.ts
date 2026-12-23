@@ -236,13 +236,20 @@ test("aislamiento: ningún código público, de checkout o de envíos importa el
     path.join("app", "admin", "logistica", "correo-argentino"),
     path.join("app", "api", "admin", "logistics", "correo-argentino-simulator"),
     path.join("lib", "correo-argentino", "simulator"),
+    // Transportistas: panel y vista previa administrativa (sin efectos).
+    path.join("app", "admin", "sections", "logistica", "transportistas"),
+    path.join("app", "api", "admin", "logistics", "carriers"),
+    path.join("lib", "shipping", "multicarrier", "preview-server.ts"),
+    path.join("lib", "shipping", "multicarrier", "config-db.test.ts"),
   ]
+  const previewUsers: string[] = []
   const walk = (dir: string) => {
     for (const entry of readdirSync(dir)) {
       if (entry === "node_modules" || entry.startsWith(".")) continue
       const full = path.join(dir, entry)
       const relative = path.relative(root, full)
       if (statSync(full).isDirectory()) { walk(full); continue }
+      if (/\.tsx?$/.test(entry) && /multicarrier\/preview-server|\.\/preview-server/.test(readFileSync(full, "utf8")) && !entry.includes(".test.")) previewUsers.push(relative)
       if (!/\.(ts|tsx|mjs|js)$/.test(entry) || allowed.some((prefix) => relative.startsWith(prefix))) continue
       if (/correo-argentino\/simulator|correo-argentino-simulator|correo_sim_/.test(readFileSync(full, "utf8"))) offenders.push(relative)
     }
@@ -252,6 +259,8 @@ test("aislamiento: ningún código público, de checkout o de envíos importa el
   }
   // El único punto de entrada permitido fuera del módulo es el enlace del panel Admin de Logística.
   assert.deepEqual(offenders.filter((file) => file !== path.join("app", "admin", "sections", "logistica", "admin-logistica.tsx")), [])
+  // La vista previa es la única puerta al simulador desde envíos: sólo la abre su ruta de Admin.
+  assert.deepEqual(previewUsers, [path.join("app", "api", "admin", "logistics", "carriers", "preview", "route.ts")])
 })
 
 // ---------------------------------------------------------------------------

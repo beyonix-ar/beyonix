@@ -23,8 +23,9 @@ import {
 import { normalizeCheckoutQuoteBindingAddress } from "./checkout-shipping-binding.ts"
 import {
   LOCAL_DELIVERY_PROVIDER,
-  quoteLocalDelivery,
+  quoteLocalDeliveryForDestination,
   toPublicLocalDeliverySettings,
+  type LocalDeliveryDestination,
   type LocalDeliverySettings,
 } from "../shipping/local-delivery.ts"
 
@@ -604,7 +605,7 @@ export function normalizeCheckoutShipping(
 
 /**
  * Envío BEYONIX, recalculado entero en el servidor con la configuración
- * fresca, el CP del pedido y el subtotal de productos del catálogo. Del
+ * fresca, el destino del pedido (Rosario, Santa Fe, con CP habilitado) y el subtotal de productos del catálogo. Del
  * navegador sólo se toma la elección (proveedor + modalidad) y el importe
  * que vio, para exigir revisar (409) si ya no coincide: modalidad
  * desactivada, CP fuera de la lista, precio o umbral cambiados, o un
@@ -613,7 +614,7 @@ export function normalizeCheckoutShipping(
  */
 export function normalizeLocalDeliveryShipping(
   shipping: CheckoutShippingInput | null | undefined,
-  postalCode: string | null | undefined,
+  destination: LocalDeliveryDestination,
   productsTotal: number,
   settings: LocalDeliverySettings | null | undefined,
 ): NormalizedLocalCheckoutShipping {
@@ -625,7 +626,7 @@ export function normalizeLocalDeliveryShipping(
   ) {
     invalidQuote()
   }
-  const quote = quoteLocalDelivery(toPublicLocalDeliverySettings(settings), postalCode, productsTotal)
+  const quote = quoteLocalDeliveryForDestination(toPublicLocalDeliverySettings(settings), destination, productsTotal)
   if (!quote) invalidQuote()
   const expectedCents = toMoneyCentsAllowingZero(shipping.expectedCostCharged)
   if (Math.round(quote.costCharged * 100) !== expectedCents) invalidQuote()

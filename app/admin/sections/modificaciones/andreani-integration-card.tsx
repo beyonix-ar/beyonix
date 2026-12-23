@@ -14,6 +14,7 @@ import {
   AdminModal,
   AdminSecondaryButton,
 } from "../../components/admin-controls"
+import { AndreaniOperationsControl } from "./andreani-operations-control"
 import { ConfigDisclosure, ConfigSection, ConfigValueList, ConfigValueRow, formatDateTime } from "./config-ui"
 
 async function getAccessToken() {
@@ -214,6 +215,7 @@ export function AndreaniIntegrationCard({
           {togglingCommercial ? <LoaderCircle className="size-3.5 animate-spin" /> : null}
           {commercialEnabled === false ? "Activar venta" : "Desactivar venta"}
         </AdminSecondaryButton>
+        <AndreaniOperationsControl />
       </div>
 
       {lastTest ? (
@@ -237,9 +239,9 @@ export function AndreaniIntegrationCard({
         {lastTest ? <p>Última prueba: {lastTest.message}</p> : <p>Sin pruebas de conexión en esta sesión.</p>}
         <p>
           {commercialEnabled === false
-            ? "Venta desactivada: no se cotiza ni se crean envíos nuevos."
-            : "Venta activa: se cotiza y se crean envíos nuevos."}{" "}
-          Desactivarla no afecta el seguimiento de envíos ya creados.
+            ? "Venta desactivada: no se aceptan compras nuevas con Andreani."
+            : "Venta activa: se cotiza y se aceptan compras con Andreani."}{" "}
+          Los pedidos ya vendidos se siguen despachando, salvo que suspendas la creación de envíos.
         </p>
         <p>
           La prueba de conexión verifica QA. La creación en PROD requiere una prueba controlada con sus
@@ -247,7 +249,7 @@ export function AndreaniIntegrationCard({
         </p>
       </ConfigDisclosure>
       <AdminModal open={confirmCommercial} title={commercialEnabled ? "Desactivar Andreani" : "Activar Andreani"} onClose={() => { if (!togglingCommercial) setConfirmCommercial(false) }} footer={<div className="flex gap-2"><AdminSecondaryButton disabled={togglingCommercial} onClick={() => setConfirmCommercial(false)}>Cancelar</AdminSecondaryButton><AdminPrimaryButton disabled={togglingCommercial} onClick={() => void toggleCommercialEnabled()}>{togglingCommercial ? "Guardando…" : "Confirmar cambio"}</AdminPrimaryButton></div>}>
-        <p>{commercialEnabled ? "Se dejarán de ofrecer cotizaciones y crear envíos nuevos. El seguimiento de envíos existentes continuará funcionando." : "Se habilitarán cotizaciones y envíos nuevos con la configuración vigente. Verificá que el ambiente de creación indicado sea el esperado."}</p>
+        <p>{commercialEnabled ? "Se dejará de ofrecer Andreani en compras nuevas. Los pedidos ya vendidos se podrán despachar igual: para frenarlos usá “Suspender envíos”." : "Se habilitará la compra con Andreani con la configuración vigente. Verificá que el ambiente de creación indicado sea el esperado."}</p>
         {error && <p role="alert">{error}</p>}
       </AdminModal>
 

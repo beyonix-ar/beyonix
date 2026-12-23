@@ -65,6 +65,16 @@ export async function PATCH(request: Request, { params }: Context) {
     return badRequest(error) ?? Response.json({ error: "Solicitud inválida." }, { status: 400, headers: NO_STORE })
   }
 
+  // Las cotizaciones registradas no se editan desde acá: valen las guardadas. Si alguien agregó
+  // una mientras tanto, cambió la versión y la base rechaza este guardado (409).
+  try {
+    const stored = await loadTariff(auth.admin, id)
+    if (!stored) return Response.json({ error: "No se encontró la tarifa." }, { status: 404, headers: NO_STORE })
+    document = { ...document, evidence: stored.document.evidence }
+  } catch {
+    return Response.json({ error: "No se pudo cargar la tarifa." }, { status: 500, headers: NO_STORE })
+  }
+
   const { data, error } = await auth.admin.rpc("correo_sim_update_tariff_draft", {
     p_actor_id: auth.user.id,
     p_id: id,

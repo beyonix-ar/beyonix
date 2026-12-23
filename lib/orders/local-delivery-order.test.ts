@@ -197,7 +197,7 @@ test("las 3 rutas que crean pedidos leen la configuración fresca de Envío BEYO
     assert.match(source, /error instanceof CheckoutShippingQuoteError/, route)
   }
   const creation = readFileSync("lib/orders/checkout-order-creation.ts", "utf8")
-  assert.match(creation, /isLocalDeliveryProvider\(shipping\?\.provider\) \? getLocalDeliverySettings\(\) : Promise\.resolve\(null\)/)
+  assert.match(creation, /isLocalDeliveryProvider\(shipping\?\.provider\)\s+\? getLocalDeliverySettings\(\)\.then\(\(settings\) => applyLocalSuspension\(settings\)\)\s+: Promise\.resolve\(null\)/)
   const reader = readFileSync("lib/shipping/local-delivery-settings.ts", "utf8")
   // Sin caché y estricta: una falla de lectura corta la compra.
   assert.match(reader, /if \(error\) throw new LocalDeliverySettingsUnavailableError\(\)/)

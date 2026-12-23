@@ -1,5 +1,6 @@
 import "server-only"
 
+import { createSharedRequests } from "../async/shared-requests.ts"
 import { createAdminClient } from "../supabase/admin.ts"
 import {
   IncompleteProductLogisticsError,
@@ -163,6 +164,7 @@ interface CheckoutQuoteDependencies {
   ) => Promise<AndreaniLocality[]>
   getBranches?: (
     filters: AndreaniBranchFilters,
+    signal: AbortSignal,
   ) => Promise<AndreaniBranch[]>
   quoteTariff?: (
     input: AndreaniTariffRequest,
@@ -182,17 +184,38 @@ interface CheckoutQuoteDependencies {
   getShippingSettings?: () => Promise<ShippingBonusSettings>
   /** Sólo para tests: recargo logístico sin depender de la base. */
   getShippingQuoteSettings?: () => Promise<ShippingQuoteSettings>
+  /**
+   * "preview" (Admin) usa su propia caché y sus propias consultas en curso:
+   * nunca recibe ni deja una cotización comercial, ni le quita su registro.
+   */
+  scope?: QuoteScope
+  /**
+   * Condiciones comerciales de las que depende el importe final (bonificación,
+   * precios del catálogo). Si cambian, no se reutiliza lo ya resuelto.
+   */
+  pricingContext?: string
+  /** Quien cotiza dejó de esperar. Lo compartido con otros sigue hasta que nadie lo necesite. */
+  signal?: AbortSignal
 }
+
+type QuoteScope = "commercial" | "preview"
 
 interface TimedCacheEntry<T> {
   data: T
   expiresAt: number
 }
 
-const pendingQuotes = new Map<
-  string,
-  Promise<InternalAndreaniCheckoutQuoteOption[]>
->()
+// Consultas en curso y resultados, separados por alcance. Los catálogos de
+// referencia (localidades y sucursales) sí se comparten: son datos públicos sin
+// precio ni efectos.
+interface QuoteStore {
+  pending: ReturnType<typeof createSharedRequests<InternalAndreaniCheckoutQuoteOption[]>>
+  resolved: Map<string, TimedCacheEntry<InternalAndreaniCheckoutQuoteOption[]>>
+}
+const quoteStores: Record<QuoteScope, QuoteStore> = {
+  commercial: { pending: createSharedRequests(), resolved: new Map() },
+  preview: { pending: createSharedRequests(), resolved: new Map() },
+}
 // Cache corto del RESULTADO de una cotización ya resuelta, para el caso de
 // pedir dos veces exactamente el mismo destino+carrito (ida y vuelta entre
 // pasos del checkout, doble click, etc.). La key es el JSON exacto del
@@ -203,39 +226,29 @@ const pendingQuotes = new Map<
 // introduce una ventana de staleness nueva: la orden vuelve a validar todo
 // server-side igual que siempre.
 const RESOLVED_QUOTE_CACHE_TTL_MS = 60 * 1000
-const resolvedQuoteCache = new Map<
-  string,
-  TimedCacheEntry<InternalAndreaniCheckoutQuoteOption[]>
->()
 const localityCache = new Map<string, TimedCacheEntry<AndreaniLocality[]>>()
-const localityRequests = new Map<string, Promise<AndreaniLocality[]>>()
+const localityRequests = createSharedRequests<AndreaniLocality[]>()
 const branchCache = new Map<string, TimedCacheEntry<AndreaniBranch[]>>()
-const branchRequests = new Map<string, Promise<AndreaniBranch[]>>()
+const branchRequests = createSharedRequests<AndreaniBranch[]>()
 
 async function getCachedReferenceData<T>(
   key: string,
   cache: Map<string, TimedCacheEntry<T>>,
-  requests: Map<string, Promise<T>>,
-  load: () => Promise<T>,
+  requests: ReturnType<typeof createSharedRequests<T>>,
+  load: (signal: AbortSignal) => Promise<T>,
+  signal?: AbortSignal,
 ) {
   const cached = cache.get(key)
   if (cached && cached.expiresAt > Date.now()) return cached.data
 
-  const pending = requests.get(key)
-  if (pending) return pending
-
-  const request = load()
-  requests.set(key, request)
-  try {
-    const data = await request
+  return requests.run(key, async (shared) => {
+    const data = await load(shared)
     cache.set(key, {
       data,
       expiresAt: Date.now() + REFERENCE_DATA_CACHE_TTL_MS,
     })
     return data
-  } finally {
-    if (requests.get(key) === request) requests.delete(key)
-  }
+  }, signal)
 }
 
 function requiredText(value: string | undefined) {
@@ -289,14 +302,16 @@ function buildAndreaniReferenceClient(
 const NATIONAL_BRANCH_CATALOG_CACHE_KEY = "__NATIONAL_CATALOG__"
 
 function getAndreaniBranchCatalog(
-  getBranches: (filters: AndreaniBranchFilters) => Promise<AndreaniBranch[]>,
+  getBranches: NonNullable<CheckoutQuoteDependencies["getBranches"]>,
   environment: CheckoutQuoteConfig["environment"],
+  signal?: AbortSignal,
 ): Promise<AndreaniBranch[]> {
   return getCachedReferenceData(
     `${environment}:${NATIONAL_BRANCH_CATALOG_CACHE_KEY}`,
     branchCache,
     branchRequests,
-    () => getBranches({ canal: "B2C", seHaceAtencionAlCliente: true }),
+    (shared) => getBranches({ canal: "B2C", seHaceAtencionAlCliente: true }, shared),
+    signal,
   )
 }
 
@@ -404,10 +419,11 @@ export function loadAndreaniBranchCatalog(
 
 async function fetchAndreaniDestinationBranches(
   destination: { localidad: string; provincia: string; cpDestino?: string },
-  getBranches: (filters: AndreaniBranchFilters) => Promise<AndreaniBranch[]>,
+  getBranches: NonNullable<CheckoutQuoteDependencies["getBranches"]>,
   environment: CheckoutQuoteConfig["environment"],
+  signal?: AbortSignal,
 ): Promise<AndreaniBranch[]> {
-  const catalog = await getAndreaniBranchCatalog(getBranches, environment)
+  const catalog = await getAndreaniBranchCatalog(getBranches, environment, signal)
   return resolveAndreaniDestinationBranches(catalog, destination)
 }
 
@@ -444,7 +460,7 @@ export function normalizeCheckoutQuoteRequest(
   value: unknown,
 ): AndreaniCheckoutQuoteRequest {
   if (!value || typeof value !== "object") {
-    throw new AndreaniError("VALIDATION_ERROR", "La solicitud de cotización no es válida.")
+    throw new AndreaniError("VALIDATION_ERROR", "La solicitud de cotización no es válida.", { reason: "cart" })
   }
 
   const record = value as Record<string, unknown>
@@ -459,7 +475,7 @@ export function normalizeCheckoutQuoteRequest(
   const provincia =
     typeof record.provincia === "string" ? record.provincia.trim() : ""
   if (!/^\d{4}$/.test(cpDestino)) {
-    throw new AndreaniError("VALIDATION_ERROR", "Ingresá un código postal válido.")
+    throw new AndreaniError("VALIDATION_ERROR", "Ingresá un código postal válido.", { reason: "destination" })
   }
   if (
     provincia.length < 2 ||
@@ -469,10 +485,11 @@ export function normalizeCheckoutQuoteRequest(
     throw new AndreaniError(
       "VALIDATION_ERROR",
       "Ingresá una provincia válida.",
+      { reason: "destination" },
     )
   }
   if (!Array.isArray(record.items) || record.items.length === 0 || record.items.length > 50) {
-    throw new AndreaniError("VALIDATION_ERROR", "El carrito no es válido para cotizar.")
+    throw new AndreaniError("VALIDATION_ERROR", "El carrito no es válido para cotizar.", { reason: "cart" })
   }
   // calle/numero son opcionales y sólo se usan para geocodificar y ordenar
   // sucursales por cercanía -- un valor ausente o demasiado largo simplemente
@@ -560,6 +577,7 @@ export function matchAndreaniCheckoutProvince(
     throw new AndreaniError(
       "VALIDATION_ERROR",
       "El código postal no corresponde a la provincia seleccionada.",
+      { reason: "destination" },
     )
   }
 
@@ -571,6 +589,7 @@ export function matchAndreaniCheckoutProvince(
     throw new AndreaniError(
       "VALIDATION_ERROR",
       "La localidad no corresponde al código postal indicado.",
+      { reason: "destination" },
     )
   }
 
@@ -579,8 +598,8 @@ export function matchAndreaniCheckoutProvince(
 
 export async function loadCheckoutItems(
   request: AndreaniCheckoutQuoteRequest,
+  admin: ReturnType<typeof createAdminClient> = createAdminClient(),
 ): Promise<LoadedCheckoutQuoteItem[]> {
-  const admin = createAdminClient()
   const productIds = [...new Set(request.items.map((item) => item.productId))]
   const requestedVariantIds = request.items
     .map((item) => item.variantId)
@@ -660,6 +679,7 @@ export async function loadCheckoutItems(
       throw new AndreaniError(
         "VALIDATION_ERROR",
         "El carrito cambió. Actualizá la página para volver a cotizar.",
+        { reason: "cart" },
       )
     }
 
@@ -699,7 +719,7 @@ export function resolveCheckoutPackingUnits(items: LoadedCheckoutQuoteItem[]): P
       error instanceof IncompleteProductLogisticsError ||
       error instanceof ProductLogisticsValidationError
     ) {
-      throw new AndreaniError("VALIDATION_ERROR", error.message)
+      throw new AndreaniError("VALIDATION_ERROR", error.message, { reason: "product_data" })
     }
     throw error
   }
@@ -726,6 +746,7 @@ function overweightError(productsWeightKg: number) {
   return new AndreaniError(
     "VALIDATION_ERROR",
     `Un producto del carrito (${productsWeightKg} kg en total) supera, embalado, los ${ANDREANI_B2C_MAX_PACKAGE_WEIGHT_KG} kg que admite un bulto del servicio de envío. Elegí otro medio de envío o escribinos para coordinarlo.`,
+    { reason: "packaging" },
   )
 }
 
@@ -741,7 +762,7 @@ export function estimateAndreaniPackage(units: PackingUnit[], valorDeclarado: nu
   } catch (error) {
     if (error instanceof PackageEstimateError) {
       if (error.code === "UNIT_TOO_HEAVY") throw overweightError(totalProductsWeight(units))
-      throw new AndreaniError("VALIDATION_ERROR", error.message)
+      throw new AndreaniError("VALIDATION_ERROR", error.message, { reason: "packaging" })
     }
     throw error
   }
@@ -752,12 +773,14 @@ export function estimateAndreaniPackage(units: PackingUnit[], valorDeclarado: nu
     throw new AndreaniError(
       "VALIDATION_ERROR",
       `El carrito necesita ${estimate.parcels.length} bultos y supera el máximo de ${ANDREANI_MAX_CHECKOUT_PACKAGES} por envío. Escribinos para coordinar el envío.`,
+      { reason: "packaging" },
     )
   }
   if (!(valorDeclarado > 0)) {
     throw new AndreaniError(
       "VALIDATION_ERROR",
       "El carrito no tiene datos suficientes para cotizar el envío.",
+      { reason: "cart" },
     )
   }
 
@@ -783,6 +806,7 @@ export function aggregateAndreaniPackage(
     throw new AndreaniError(
       "VALIDATION_ERROR",
       "El carrito no tiene datos suficientes para cotizar el envío.",
+      { reason: "cart" },
     )
   }
   return estimateAndreaniPackage(resolveCheckoutPackingUnits(items), declaredValueOf(items))
@@ -807,15 +831,18 @@ export async function quoteAndreaniCheckout(
   rawRequest: unknown,
   dependencies: CheckoutQuoteDependencies = {},
 ) {
+  const { signal: consumer } = dependencies
   const getCommercialSettings =
     dependencies.getAndreaniCommercialSettings ??
-    getAndreaniCommercialSettings
+    (() => getAndreaniCommercialSettings(createAdminClient({ signal: consumer })))
   // El recargo se lee sin caché y de forma estricta: una falla corta la
   // cotización en vez de firmar un precio con un porcentaje supuesto.
   const [commercialSettings, quoteSettings] = await Promise.all([
     getCommercialSettings().catch(() => DEFAULT_ANDREANI_COMMERCIAL_SETTINGS),
-    (dependencies.getShippingQuoteSettings ?? getShippingQuoteSettings)(),
+    (dependencies.getShippingQuoteSettings ??
+      (() => getShippingQuoteSettings(createAdminClient({ signal: consumer }))))(),
   ])
+  consumer?.throwIfAborted()
   if (!commercialSettings.enabled) {
     throw new AndreaniError("PROVIDER_DISABLED", ANDREANI_PROVIDER_DISABLED_MESSAGE)
   }
@@ -830,19 +857,18 @@ export async function quoteAndreaniCheckout(
   // sin ningún riesgo: dos carritos con las mismas líneas en distinto orden
   // son el mismo carrito y deben compartir cotización. Incluye el recargo:
   // al cambiarlo en Admin no se reutiliza una cotización con el anterior.
+  const { pending: pendingQuotes, resolved: resolvedQuoteCache } = quoteStores[dependencies.scope ?? "commercial"]
   const key = JSON.stringify({
     config,
     markupBasisPoints,
+    ...(dependencies.pricingContext === undefined ? {} : { pricingContext: dependencies.pricingContext }),
     ...request,
     items: canonicalizeCheckoutQuoteItems(request.items),
   })
   const cached = resolvedQuoteCache.get(key)
   if (cached && cached.expiresAt > Date.now()) return cached.data
 
-  const existing = pendingQuotes.get(key)
-  if (existing) return existing
-
-  const promise = (async () => {
+  return pendingQuotes.run(key, async (signal) => {
     const t0 = performance.now()
     const timings: Record<string, number> = {}
     const mark = (label: string, start: number) => {
@@ -851,16 +877,18 @@ export async function quoteAndreaniCheckout(
     const tariffEnv = { ...env, ANDREANI_ENV: config.environment }
     const client = new AndreaniClient({
       ...dependencies.clientOptions,
+      signal,
       env: tariffEnv,
       productionAccess:
         config.environment === "PROD"
           ? "tariffs-only"
           : dependencies.clientOptions?.productionAccess,
     })
-    const referenceClient = buildAndreaniReferenceClient(
+    // Los catálogos se comparten con otras cotizaciones: cada consulta usa su propia señal.
+    const referenceClient = (shared: AbortSignal) => buildAndreaniReferenceClient(
       config.environment,
       env,
-      dependencies.clientOptions,
+      { ...dependencies.clientOptions, signal: shared },
     )
     const getLocalities =
       dependencies.getLocalities ??
@@ -869,11 +897,12 @@ export async function quoteAndreaniCheckout(
           `${config.environment}:${request.cpDestino}`,
           localityCache,
           localityRequests,
-          () => referenceClient.getLocalidades(filters),
+          (shared) => referenceClient(shared).getLocalidades(filters),
+          signal,
         ))
     const getBranches =
       dependencies.getBranches ??
-      ((filters: AndreaniBranchFilters) => referenceClient.getSucursales(filters))
+      ((filters: AndreaniBranchFilters, shared: AbortSignal) => referenceClient(shared).getSucursales(filters))
     const destinationIsCached =
       dependencies.isDestinationCached?.(request) ??
       isCheckoutDestinationCached(
@@ -900,6 +929,7 @@ export async function quoteAndreaniCheckout(
           throw new AndreaniError(
             "VALIDATION_ERROR",
             "No encontramos el código postal indicado.",
+            { reason: "destination" },
           )
         }
         throw error
@@ -914,6 +944,7 @@ export async function quoteAndreaniCheckout(
           { localidad: request.localidad, provincia: request.provincia, cpDestino: request.cpDestino },
           getBranches,
           config.environment,
+          signal,
         )
         mark("sucursales", branchesStart)
         return result
@@ -947,7 +978,8 @@ export async function quoteAndreaniCheckout(
     await validateDestinationPromise
 
     const dbStart = performance.now()
-    const itemsPromise = (dependencies.loadItems ?? loadCheckoutItems)(request)
+    const itemsPromise = (dependencies.loadItems ??
+      ((input: AndreaniCheckoutQuoteRequest) => loadCheckoutItems(input, createAdminClient({ signal }))))(request)
       .then((items) => {
         mark("db", dbStart)
         return items
@@ -972,8 +1004,12 @@ export async function quoteAndreaniCheckout(
     // cotización en vez de firmar un importe calculado con defaults.
     const shippingSettingsPromise = (
       dependencies.getShippingSettings ??
-      (async () => (await getSiteSettings({ fresh: true })).shipping)
+      (async () => (await getSiteSettings({ fresh: true, admin: createAdminClient({ signal }) })).shipping)
     )()
+    // Se esperan recién al armar el importe: si antes falla o se cancela otra
+    // parte, su rechazo no puede quedar sin nadie que lo reciba.
+    productsTotalPromise.catch(() => {})
+    shippingSettingsPromise.catch(() => {})
     const quote =
       dependencies.quoteTariff ??
       ((input: AndreaniTariffRequest) => client.cotizarEnvio(input))
@@ -994,6 +1030,7 @@ export async function quoteAndreaniCheckout(
           bultos: toAndreaniTariffPackages(packageData.parcels),
         }
         const response = await quote(tariffRequest)
+        signal.throwIfAborted()
         const providerAmount = readAndreaniTariffAmount(response)
         await (dependencies.recordQuote ?? recordAndreaniQuoteSnapshot)({
           source: "checkout",
@@ -1081,7 +1118,7 @@ export async function quoteAndreaniCheckout(
             localidad: request.localidad,
             provincia: request.provincia,
             codigoPostal: request.cpDestino,
-          }).then((point) => {
+          }, { signal }).then((point) => {
             mark("geocoding", originStart)
             return point
           })
@@ -1117,19 +1154,13 @@ export async function quoteAndreaniCheckout(
         ANDREANI_DESTINATION_UNAVAILABLE_MESSAGE,
       )
     }
+    signal.throwIfAborted()
     resolvedQuoteCache.set(key, {
       data: options,
       expiresAt: Date.now() + RESOLVED_QUOTE_CACHE_TTL_MS,
     })
     return options
-  })()
-
-  pendingQuotes.set(key, promise)
-  try {
-    return await promise
-  } finally {
-    if (pendingQuotes.get(key) === promise) pendingQuotes.delete(key)
-  }
+  }, consumer)
 }
 
 export interface VerifiedAndreaniBranch {
@@ -1230,8 +1261,10 @@ export async function resolveVerifiedAndreaniBranch(
 }
 
 export function resetAndreaniCheckoutQuoteStateForTests() {
-  pendingQuotes.clear()
-  resolvedQuoteCache.clear()
+  for (const store of Object.values(quoteStores)) {
+    store.pending.clear()
+    store.resolved.clear()
+  }
   localityCache.clear()
   localityRequests.clear()
   branchCache.clear()

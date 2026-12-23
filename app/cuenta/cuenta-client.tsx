@@ -1284,6 +1284,11 @@ export function CompraDetalleClient({ orderId }: { orderId: number }) {
                       <p className="text-xs font-normal text-[var(--account-text-primary)]">
                         Envío BEYONIX: entrega local, sin número de seguimiento.
                       </p>
+                      {order.local_delivery_estimate && !isCancelled && !localDeliveryNotice && (
+                        <p className="text-xs font-semibold text-[var(--account-text-primary)]" data-local-delivery-estimate="">
+                          {order.local_delivery_estimate}
+                        </p>
+                      )}
                     </div>
                   )}
 

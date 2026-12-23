@@ -236,8 +236,8 @@ function recordingCrear(response: AndreaniCreateShipmentResponse | Error = creat
   return { calls, crear: crear as never }
 }
 
-const enabled = async () => ({ enabled: true }) as never
-const deps = (crear: never, env = qaEnv()) => ({ env, crearOrdenEnvio: crear, getAndreaniCommercialSettings: enabled })
+const operating = async () => ({ suspended: false })
+const deps = (crear: never, env = qaEnv()) => ({ env, crearOrdenEnvio: crear, getAndreaniOperationsSettings: operating })
 
 // ── Contratos y modalidad ───────────────────────────────────────────────────
 
@@ -422,7 +422,7 @@ test("timeout / 409 / 5xx: resultado incierto -> revisión manual, sin segundo P
   assert.equal(isUncertainClaimCreationFailure(new Error("desconocido")), true)
 })
 
-test("bloqueos antes del candado: sin contrato o proveedor desactivado no se llama a Andreani; queda el motivo", async () => {
+test("bloqueos antes del candado: sin contrato o con la operación suspendida no se llama a Andreani; queda el motivo", async () => {
   const { admin, rpcs, leg } = fakeAdmin()
   const { calls, crear } = recordingCrear()
   await assert.rejects(createClaimShipment(admin, 1, deps(crear, qaEnv({ ANDREANI_QA_EXCHANGE_BRANCH_CONTRACT: "" }))),
@@ -432,7 +432,7 @@ test("bloqueos antes del candado: sin contrato o proveedor desactivado no se lla
   assert.equal(leg().status, "pendiente")
   const disabled = fakeAdmin()
   await assert.rejects(
-    createClaimShipment(disabled.admin, 1, { env: qaEnv(), crearOrdenEnvio: crear, getAndreaniCommercialSettings: async () => ({ enabled: false }) as never }),
+    createClaimShipment(disabled.admin, 1, { env: qaEnv(), crearOrdenEnvio: crear, getAndreaniOperationsSettings: async () => ({ suspended: true }) }),
     (error: unknown) => error instanceof AndreaniError && error.code === "PROVIDER_DISABLED",
   )
   assert.equal(calls.length, 0)
