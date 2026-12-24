@@ -4,6 +4,7 @@ import { useMemo, useState } from "react"
 import { Archive, CopyPlus, FilePlus2, GitCompare, History, Send } from "lucide-react"
 
 import { AdminButton, AdminEmptyState, AdminSection, AdminSelect } from "@/app/admin/components/admin-controls"
+import { useConfirmDialog } from "@/app/admin/components/confirm-dialog"
 import type { TariffDetailResponse, TariffSummary } from "@/lib/correo-argentino/simulator/api-types"
 import { diffTariffVersions, type TariffChange } from "@/lib/correo-argentino/simulator/diff"
 import { CORREO_ARGENTINO_PROVINCE_CODES } from "@/lib/correo-argentino/provinces"
@@ -37,6 +38,7 @@ export function TariffsTab({ overview, editor, selectedId, onSelect, onChanged, 
   const [newName, setNewName] = useState("")
   const [compareId, setCompareId] = useState("")
   const [changes, setChanges] = useState<TariffChange[] | null>(null)
+  const [confirmDialog, ask] = useConfirmDialog()
 
   const families = useMemo(() => {
     const groups = new Map<string, TariffSummary[]>()
@@ -82,29 +84,26 @@ export function TariffsTab({ overview, editor, selectedId, onSelect, onChanged, 
 
   const changeStatus = (status: "published" | "archived") => {
     if (!editor.tariff || busy) return
-    guard(() => void applyStatus(status))
+    guard(() => ask(status === "published" ? {
+      title: "Publicar tarifario", confirmLabel: "Publicar tarifario", busyLabel: "Publicando…",
+      description: "Esta versión quedará bloqueada para edición. Podrás crear nuevas versiones en cualquier momento. Su publicación es exclusivamente administrativa y no modifica los precios de la tienda.",
+      action: () => applyStatus(status),
+    } : {
+      title: "Archivar tarifario", confirmLabel: "Archivar tarifario", busyLabel: "Archivando…", tone: "destructive",
+      description: "Se conserva en el historial, pero deja de estar disponible para simular. Podés restaurarla como una versión nueva.",
+      action: () => applyStatus(status),
+    }))
   }
 
   const applyStatus = async (status: "published" | "archived") => {
     if (!editor.tariff) return
-    const message = status === "published"
-      ? "Al publicar, esta versión queda inmutable. ¿Publicar?"
-      : "La versión archivada se conserva para el historial pero no se usa. ¿Archivar?"
-    if (!window.confirm(message)) return
-    setBusy(true)
     setActionError("")
-    try {
-      const detail = await adminJson<TariffDetailResponse>(`${SIM_API}/tariffs/${editor.tariff.id}/status`, {
-        method: "POST",
-        body: JSON.stringify({ status, expectedRowVersion: editor.tariff.rowVersion }),
-      })
-      editor.replace(detail)
-      await onChanged()
-    } catch (cause) {
-      setActionError(errorMessage(cause, "No se pudo cambiar el estado."))
-    } finally {
-      setBusy(false)
-    }
+    const detail = await adminJson<TariffDetailResponse>(`${SIM_API}/tariffs/${editor.tariff.id}/status`, {
+      method: "POST",
+      body: JSON.stringify({ status, expectedRowVersion: editor.tariff.rowVersion }),
+    })
+    editor.replace(detail)
+    await onChanged()
   }
 
   const compare = async () => {
@@ -126,8 +125,9 @@ export function TariffsTab({ overview, editor, selectedId, onSelect, onChanged, 
 
   return (
     <div className="grid gap-5 xl:grid-cols-[320px_minmax(0,1fr)]">
+      {confirmDialog}
       <div className="space-y-4">
-        <AdminSection title="Nuevo tarifario" eyebrow="Crear" compact>
+        <AdminSection title="Nuevo tarifario" compact>
           <AutoTariff overview={overview} onReady={onReady} onChanged={onChanged} onNavigate={onNavigate} />
           <details className="mt-3">
           <summary className="mb-3 cursor-pointer text-sm font-bold text-white/75 hover:text-sky-300">Cargar uno a mano</summary>
@@ -139,7 +139,7 @@ export function TariffsTab({ overview, editor, selectedId, onSelect, onChanged, 
           </details>
         </AdminSection>
 
-        <AdminSection title="Versiones" eyebrow="Tarifario" compact>
+        <AdminSection title="Versiones" compact>
           {families.length === 0 ? <p className="text-sm text-white/55">Sin tarifas todavía.</p> : (
             <ul className="space-y-3">
               {families.map((versions) => (
@@ -174,16 +174,25 @@ export function TariffsTab({ overview, editor, selectedId, onSelect, onChanged, 
             <DraftBar editor={editor} />
             <AdminSection
               title={`${editor.tariff.name} · v${editor.tariff.versionNumber}`}
-              eyebrow="Versión seleccionada"
               compact
-              actions={<div className="flex flex-wrap gap-2">
+            >
+              <div className="mb-4 flex flex-wrap gap-2">
                 <AdminButton size="sm" icon={<CopyPlus className="size-3.5" />} disabled={busy || !selectedSummary} onClick={() => void create("new_version", selectedSummary)}>Nueva versión</AdminButton>
                 <AdminButton size="sm" icon={<CopyPlus className="size-3.5" />} disabled={busy || !selectedSummary} onClick={() => void create("duplicate", selectedSummary)}>Duplicar tarifario</AdminButton>
                 {editor.tariff.status !== "draft" ? <AdminButton size="sm" icon={<History className="size-3.5" />} disabled={busy || !selectedSummary} onClick={() => void create("restore", selectedSummary)}>Restaurar como nueva versión</AdminButton> : null}
                 {editor.tariff.status === "draft" ? <AdminButton size="sm" variant="primary" icon={<Send className="size-3.5" />} disabled={busy || hasBlockingIssues(editor.issues)} onClick={() => void changeStatus("published")}>Publicar</AdminButton> : null}
                 {editor.tariff.status !== "archived" ? <AdminButton size="sm" variant="ghost" icon={<Archive className="size-3.5" />} disabled={busy} onClick={() => void changeStatus("archived")}>Archivar</AdminButton> : null}
-              </div>}
-            >
+              </div>
+              <RateMatrix editor={editor} />
+            </AdminSection>
+
+            <AdminSection title="Validación" compact>
+              <IssueList issues={editor.issues} />
+            </AdminSection>
+
+            <details className="rounded-2xl border border-white/10 bg-white/3 p-4" data-tariff-details>
+              <summary className="text-sm font-black text-white hover:text-beyonix-cyan">Datos de la versión y origen</summary>
+              <div className="mt-4">
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
                 <CommitInput key={`name-${editor.metadata.name}`} label="Nombre" initial={editor.metadata.name} inputMode="text" disabled={editor.readOnly} parse={(text) => (text.trim() ? ok(text.trim().slice(0, 120)) : { ok: false as const })} invalidMessage="El nombre es obligatorio" onCommit={(name) => editor.setMetadata({ name })} />
                 <CommitInput key={`from-${editor.metadata.validFrom}`} label="Vigente desde" initial={formatDate(editor.metadata.validFrom)} inputMode="text" placeholder="dd/mm/aaaa" disabled={editor.readOnly} parse={dateParser(false)} invalidMessage="Fecha inválida (dd/mm/aaaa)" onCommit={(value) => value && editor.setMetadata({ validFrom: value })} />
@@ -194,7 +203,7 @@ export function TariffsTab({ overview, editor, selectedId, onSelect, onChanged, 
               </div>
               {editor.metadata.validUntil && editor.metadata.validUntil < editor.metadata.validFrom ? <p role="alert" className="mt-2 text-sm text-red-200">El vencimiento no puede ser anterior a la vigencia.</p> : null}
 
-              <h3 className="mb-2 mt-5 text-xs font-black uppercase tracking-wider text-white/60">Origen</h3>
+              <h3 className="mb-2 mt-5 text-sm font-bold text-white/75">Origen</h3>
               <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
                 <CommitInput key={`oc-${editor.document.origin.code}`} label="Código" initial={editor.document.origin.code} inputMode="text" disabled={editor.readOnly} parse={(text) => (/^[A-Za-z0-9_.-]{1,40}$/.test(text.trim()) ? ok(text.trim()) : { ok: false as const })} invalidMessage="Letras, números, guion o punto (máx. 40)" onCommit={(code) => editor.updateDocument((doc) => ({ ...doc, origin: { ...doc.origin, code } }))} />
                 <CommitInput key={`ol-${editor.document.origin.label}`} label="Descripción" initial={editor.document.origin.label} inputMode="text" placeholder="Ej.: Sucursal Rosario 17" disabled={editor.readOnly} parse={(text) => (text.trim() ? ok(text.trim().slice(0, 120)) : { ok: false as const })} invalidMessage="Obligatorio" onCommit={(label) => editor.updateDocument((doc) => ({ ...doc, origin: { ...doc.origin, label } }))} />
@@ -206,17 +215,11 @@ export function TariffsTab({ overview, editor, selectedId, onSelect, onChanged, 
                   </AdminSelect>
                 </div>
               </div>
-            </AdminSection>
+              </div>
+            </details>
 
-            <AdminSection title="Matriz de tarifas" eyebrow="Importes" compact description="Importe base por rango de peso facturable y zona. Editá una celda y confirmá con Enter o al salir del campo.">
-              <RateMatrix editor={editor} />
-            </AdminSection>
-
-            <AdminSection title="Validación" eyebrow="Coherencia" compact>
-              <IssueList issues={editor.issues} />
-            </AdminSection>
-
-            <AdminSection title="Comparar versiones" eyebrow="Historial" compact>
+            <details className="rounded-2xl border border-white/10 bg-white/3 p-4" data-tariff-compare>
+              <summary className="mb-3 text-sm font-black text-white hover:text-beyonix-cyan">Comparar versiones</summary>
               <div className="flex flex-wrap items-end gap-2">
                 <div className="w-full sm:w-72">
                   <AdminSelect title="Comparar contra" value={compareId} onChange={(value) => { setCompareId(value); setChanges(null) }}>
@@ -242,7 +245,7 @@ export function TariffsTab({ overview, editor, selectedId, onSelect, onChanged, 
                   </table>
                 </div>
               )) : null}
-            </AdminSection>
+            </details>
           </>
         )}
       </div>

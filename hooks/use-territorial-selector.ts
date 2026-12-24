@@ -16,7 +16,7 @@
  * el mismo comportamiento (caché, fallback manual, canonicalización).
  */
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 
 import {
   ARGENTINA_PROVINCES,
@@ -33,11 +33,17 @@ import {
   type CheckoutPostalCodeResult,
 } from "@/lib/andreani/checkout-quote-client"
 import { getPublicErrorMessage } from "@/lib/public-error-message"
+import { homonymDetail } from "@/lib/validation/locality-search"
+import { postalAddressKey, usePostalCodeAssist } from "@/hooks/use-postal-code-assist"
 
 export interface TerritorialSelectOption {
   value: string
   label: string
+  detail?: string
 }
+
+export const localityToSelectOption = ({ name, departments }: CheckoutLocalityOption): TerritorialSelectOption =>
+  ({ value: name, label: name, detail: homonymDetail(departments) })
 
 export const TERRITORIAL_PROVINCE_OPTIONS: TerritorialSelectOption[] =
   ARGENTINA_PROVINCES.map((province) => {
@@ -91,10 +97,34 @@ export function useTerritorialSelector(
   const [postalCodesLoading, setPostalCodesLoading] = useState(false)
   const [postalCodeLoadError, setPostalCodeLoadError] = useState("")
   const [postalCodeRetryNonce, setPostalCodeRetryNonce] = useState(0)
+  /** Localidad cuyo catálogo de códigos postales ya respondió. */
+  const [postalCodesLoadedFor, setPostalCodesLoadedFor] = useState("")
 
   const [manualLocalityMode, setManualLocalityMode] = useState(false)
-  const [manualPostalCodeMode, setManualPostalCodeMode] = useState(false)
 
+  /** Domicilio con el que llegó el formulario: mientras no se cambie, no se vuelve a comprobar. */
+  const [initialKey] = useState(() => postalAddressKey({ province, locality, postalCode }))
+  const assist = usePostalCodeAssist({
+    read: () => ({ province: provinceRef.current, locality: localityRef.current, postalCode: postalCodeRef.current }),
+    trusted: (address) => postalAddressKey(address) === initialKey ||
+      (postalCodesLoadedFor === address.locality.trim() && postalCodeOptions.includes(address.postalCode)),
+    apply: (destination) => {
+      setLocalityLoadError("")
+      setPostalCodeOptions([])
+      setPostalCodeLoadError("")
+      setManualLocalityMode(false)
+      setProvince(destination.province.toLocaleUpperCase("es-AR"))
+      setLocality(normalizeArgentineLocality(destination.locality))
+    },
+  })
+  const { confirms } = assist
+  const confirmsRef = useRef(confirms)
+  useEffect(() => { confirmsRef.current = confirms })
+
+  /** false mientras el formulario sigue como llegó (precargado). */
+  const editedRef = useRef(false)
+  /** La persona vació el código postal: no se le vuelve a completar solo. */
+  const clearedRef = useRef(false)
   const localityRequestIdRef = useRef(0)
   const postalCodeRequestIdRef = useRef(0)
 
@@ -177,12 +207,16 @@ export function useTerritorialSelector(
       setPostalCodeLoadError("")
       return
     }
-    if (manualLocalityMode || manualPostalCodeMode) {
+    const requestId = ++postalCodeRequestIdRef.current
+    const known = postalCodeRef.current && (
+      confirmsRef.current({ province: currentProvince, locality: currentLocality }, postalCodeRef.current) || !editedRef.current
+    )
+    if (manualLocalityMode || known) {
+      // Precargado o confirmado por el código postal: no hace falta traer los
+      // demás (CABA tarda 15-20 s). Se piden si la persona lo borra.
       setPostalCodesLoading(false)
       return
     }
-
-    const requestId = ++postalCodeRequestIdRef.current
     const isStale = () => postalCodeRequestIdRef.current !== requestId
 
     const applyPostalCodes = (result: CheckoutPostalCodeResult) => {
@@ -190,32 +224,12 @@ export function useTerritorialSelector(
         /^\d{4}$/.test(code),
       )
       setPostalCodeOptions(postalCodes)
+      setPostalCodesLoadedFor(currentLocality)
 
-      const prevPostalCode = postalCodeRef.current
-      const nextPostalCode = resolvePostalCodeFromCatalog(
-        postalCodes,
-        prevPostalCode,
-      )
       const canonicalLocality = normalizeArgentineLocality(result.locality)
-
-      if (!nextPostalCode && prevPostalCode) {
-        // Código postal existente (por ejemplo, histórico) que no aparece en
-        // el catálogo de esta localidad -- nunca se pisa en silencio: se
-        // conserva tal cual estaba y pasa a modo manual.
-        setManualPostalCodeMode(true)
-        if (canonicalLocality !== localityRef.current) {
-          setLocality(canonicalLocality)
-        }
-        return
-      }
-
-      if (
-        canonicalLocality !== localityRef.current ||
-        nextPostalCode !== prevPostalCode
-      ) {
-        setLocality(canonicalLocality)
-        setPostalCode(nextPostalCode)
-      }
+      if (canonicalLocality !== localityRef.current) setLocality(canonicalLocality)
+      // Un código postal ya escrito (o histórico) nunca se pisa en silencio.
+      if (!postalCodeRef.current && !clearedRef.current) setPostalCode(resolvePostalCodeFromCatalog(postalCodes, ""))
     }
 
     const cached = peekPostalCodesForLocality(currentProvince, currentLocality)
@@ -249,40 +263,61 @@ export function useTerritorialSelector(
     province,
     locality,
     manualLocalityMode,
-    manualPostalCodeMode,
   ])
 
   const handleProvinceChange = (value: string) => {
     const normalizedValue = value.toLocaleUpperCase("es-AR")
+    const previous = { province: provinceRef.current, locality: localityRef.current }
 
     setLocalityOptions([])
     setLocalityLoadError("")
     setPostalCodeOptions([])
     setPostalCodeLoadError("")
     setManualLocalityMode(false)
-    setManualPostalCodeMode(false)
+    editedRef.current = true
+    clearedRef.current = false
 
     setProvince(normalizedValue)
     setLocality("")
-    setPostalCode("")
+    if (!assist.selected({ province: normalizedValue, locality: "" }, previous)) setPostalCode("")
   }
 
   const handleLocalityChange = (value: string) => {
     const normalizedValue = normalizeArgentineLocality(value)
+    const previous = { province: provinceRef.current, locality: localityRef.current }
 
     setPostalCodeOptions([])
     setPostalCodeLoadError("")
-    setManualPostalCodeMode(false)
+    editedRef.current = true
+    clearedRef.current = false
 
     setLocality(normalizedValue)
-    setPostalCode("")
+    if (!assist.selected({ province: provinceRef.current, locality: normalizedValue }, previous)) setPostalCode("")
   }
 
+  /** Código postal escrito: al completarse, busca su provincia y localidad. */
   const handlePostalCodeChange = (value: string) => {
+    editedRef.current = true
+    clearedRef.current = value === ""
     setPostalCode(value)
+    assist.typed(value)
+    // Sin código, se ofrecen los de la localidad.
+    if (value === "" && postalCodeOptions.length === 0) setPostalCodeRetryNonce((current) => current + 1)
+  }
+
+  /** Código postal elegido entre los de la localidad: ya es compatible. */
+  const handlePostalCodeSelect = (value: string) => {
+    setPostalCode(value)
+    assist.reset()
+  }
+
+  const handleManualLocalityChange = (value: string) => {
+    setLocality(value)
+    assist.reset()
   }
 
   const enableManualLocality = () => {
+    assist.reset()
     setManualLocalityMode(true)
     setLocalityLoadError("")
     setLocalitiesLoading(false)
@@ -293,35 +328,30 @@ export function useTerritorialSelector(
   }
 
   const disableManualLocality = () => {
+    assist.reset()
     setManualLocalityMode(false)
-    setManualPostalCodeMode(false)
     setLocality("")
     setPostalCode("")
-  }
-
-  const enableManualPostalCode = () => {
-    setManualPostalCodeMode(true)
   }
 
   const retryPostalCodes = () => {
     setPostalCodeRetryNonce((current) => current + 1)
   }
 
-  const localitySelectOptions: TerritorialSelectOption[] = localityOptions.map(
-    (option) => ({ value: option.name, label: option.name }),
+  const localitySelectOptions = useMemo(
+    () => localityOptions.map(localityToSelectOption),
+    [localityOptions],
   )
-  const postalCodeSelectOptions: TerritorialSelectOption[] =
-    postalCodeOptions.map((code) => ({ value: code, label: code }))
 
-  const cpEntryIsManual = manualLocalityMode || manualPostalCodeMode
-  // "Sin códigos postales disponibles" es sólo para el resultado real de
-  // cero CP -- si la request falló, `postalCodeLoadError` lo intercepta antes
-  // (mismo criterio que Checkout).
-  const showManualPostalCodeOption =
-    !cpEntryIsManual &&
+  // Sólo para el resultado real de cero CP -- si la request falló,
+  // `postalCodeLoadError` lo intercepta antes (mismo criterio que Checkout).
+  const noPostalCodes =
+    !manualLocalityMode &&
     Boolean(locality) &&
+    postalCodesLoadedFor === locality.trim() &&
     !postalCodesLoading &&
     !postalCodeLoadError &&
+    !postalCode &&
     postalCodeOptions.length === 0
 
   return {
@@ -330,23 +360,24 @@ export function useTerritorialSelector(
     postalCode,
     provinceOptions: TERRITORIAL_PROVINCE_OPTIONS,
     localityOptions: localitySelectOptions,
-    postalCodeOptions: postalCodeSelectOptions,
+    postalCodeOptions,
     localitiesLoading,
     localityLoadError,
     postalCodesLoading,
     postalCodeLoadError,
     manualLocalityMode,
-    manualPostalCodeMode,
-    cpEntryIsManual,
-    showManualPostalCodeOption,
+    noPostalCodes,
+    postalAssist: assist.state,
+    choosePostalDestination: assist.choose,
+    resumeAfterPostalLookup: assist.resumeAfterLookup,
     handleProvinceChange,
     handleLocalityChange,
     handlePostalCodeChange,
+    handlePostalCodeSelect,
     enableManualLocality,
     disableManualLocality,
-    enableManualPostalCode,
     retryPostalCodes,
-    setLocality,
+    setLocality: handleManualLocalityChange,
   }
 }
 

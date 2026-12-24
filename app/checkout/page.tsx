@@ -64,6 +64,9 @@ import { BeyonixButton } from "@/components/beyonix-ui"
 import { CheckoutHeader } from "@/components/checkout/checkout-header"
 import { checkoutSecondaryButtonClassName } from "@/components/checkout/checkout-button-styles"
 import { GeographicSelect } from "@/components/checkout/geographic-select"
+import { PostalCodeMessages, PostalCodeSuggestions } from "@/components/checkout/postal-code-assist"
+import { usePostalCodeAssist } from "@/hooks/use-postal-code-assist"
+import { localityToSelectOption } from "@/hooks/use-territorial-selector"
 import {
   CheckoutBillingSection,
   getFirstInvalidBillingField,
@@ -621,7 +624,11 @@ export default function CheckoutPage() {
   const [postalCodeLoadError, setPostalCodeLoadError] = useState("")
   const [postalCodeRetryNonce, setPostalCodeRetryNonce] = useState(0)
   const [manualLocalityMode, setManualLocalityMode] = useState(false)
-  const [manualPostalCodeMode, setManualPostalCodeMode] = useState(false)
+  /** Localidad cuyo catálogo de códigos postales ya respondió. */
+  const [postalCodesLoadedFor, setPostalCodesLoadedFor] = useState("")
+  const postalCodeAnchorRef = useRef<HTMLDivElement>(null)
+  /** La persona vació el código postal: no se le vuelve a completar solo. */
+  const postalCodeClearedRef = useRef(false)
 
   const [checkoutError, setCheckoutError] =
     useState("")
@@ -700,10 +707,16 @@ export default function CheckoutPage() {
   // La elección anterior (Envío BEYONIX) se limpió porque dejó de ofrecerse:
   // hasta que el cliente elija, no se sugiere sola otra modalidad con otro precio.
   const shippingSuggestionBlockedRef = useRef(false)
+  // La opción vigente la eligió el cliente (no es la sugerida): se recuerda
+  // mientras se corrige el domicilio y nunca se reemplaza sola por otra.
+  const shippingChosenRef = useRef(false)
   const clearShippingSelection = (current: CheckoutShippingOptionKey | null) => {
     if (current === LOCAL_DELIVERY_OPTION_KEY) shippingSuggestionBlockedRef.current = true
+    else if (shippingChosenRef.current) return current
     return null
   }
+  // Localidad que se está escribiendo a mano: hasta salir del campo no es un destino.
+  const [typingLocality, setTypingLocality] = useState(false)
   // Última calle/numero tipeados, leídos al momento de armar una cotización
   // real (no forman parte de la clave de caché ni disparan una cotización
   // nueva por sí solos -- ver `shippingQuoteDestination`/`buildShippingQuoteKey`).
@@ -729,19 +742,8 @@ export default function CheckoutPage() {
   )
   const localitySelectOptions = useMemo(
     () =>
-      localityOptions.map((option) => ({
-        value: option.name,
-        label: option.name,
-      })),
+      localityOptions.map(localityToSelectOption),
     [localityOptions],
-  )
-  const postalCodeSelectOptions = useMemo(
-    () =>
-      postalCodeOptions.map((postalCode) => ({
-        value: postalCode,
-        label: postalCode,
-      })),
-    [postalCodeOptions],
   )
 
   useEffect(() => {
@@ -1407,6 +1409,44 @@ export default function CheckoutPage() {
     maxApplicableCustomerCredit,
   ])
 
+  const postalAssist = usePostalCodeAssist({
+    read: () => ({ province: formData.provincia, locality: formData.localidad, postalCode: formData.cpDestino }),
+    // El catálogo de la localidad ya incluye ese código.
+    trusted: ({ locality, postalCode }) => postalCodesLoadedFor === locality.trim() && postalCodeOptions.includes(postalCode),
+    apply: ({ province, locality }) => {
+      hasEditedCheckoutFormRef.current = true
+      setInvalidField((current) => (current === "provincia" || current === "localidad" ? null : current))
+      setLocalityLoadError("")
+      setPostalCodeOptions([])
+      setPostalCodeLoadError("")
+      setManualLocalityMode(false)
+      setFormData((prev) => {
+        const next = {
+          ...prev,
+          provincia: province.toLocaleUpperCase("es-AR"),
+          localidad: normalizeArgentineLocality(locality),
+        }
+        next.direccion = formatDeliveryAddress({
+          street: next.calle,
+          streetNumber: next.numero,
+          floor: next.piso,
+          apartment: next.departamento,
+          locality: next.localidad,
+          region: next.provincia,
+          postalCode: next.cpDestino,
+        })
+        return next
+      })
+    },
+  })
+  const { confirms: confirmsDestination } = postalAssist
+  const confirmsDestinationRef = useRef(confirmsDestination)
+  const cpDestinoRef = useRef(formData.cpDestino)
+  useEffect(() => {
+    confirmsDestinationRef.current = confirmsDestination
+    cpDestinoRef.current = formData.cpDestino
+  })
+
   useEffect(() => {
     const province = formData.provincia.trim()
     if (!province) {
@@ -1433,6 +1473,14 @@ export default function CheckoutPage() {
       // catálogo de Georef no debe pisarlo aunque no encuentre un match
       // textual exacto.
       if (shippingQuoteCurrentRef.current) return
+
+      // Localidad guardada que no está en el catálogo: se conserva y pasa a
+      // modo manual (mismo criterio que Registro y Mi cuenta), no se borra.
+      const saved = latestShippingQuoteDestinationRef.current
+      if (saved.localidad && normalizeArgentineLocationKey(saved.provincia) === cacheKey && !findCanonicalLocality(localities, saved.localidad)) {
+        setManualLocalityMode(true)
+        return
+      }
 
       setFormData((prev) => {
         if (normalizeArgentineLocationKey(prev.provincia) !== cacheKey) return prev
@@ -1503,30 +1551,27 @@ export default function CheckoutPage() {
       setPostalCodeLoadError("")
       return
     }
-    if (manualLocalityMode || manualPostalCodeMode) {
+    const requestId = ++postalCodeRequestIdRef.current
+    if (manualLocalityMode || confirmsDestinationRef.current({ province, locality }, cpDestinoRef.current)) {
+      // Confirmado por el código postal: no hace falta traer los demás (CABA tarda 15-20 s).
       setPostalCodesLoading(false)
       return
     }
 
     const provinceKey = normalizeArgentineLocationKey(province)
     const localityKey = normalizeArgentineLocationKey(locality)
-    const requestId = ++postalCodeRequestIdRef.current
     const isStale = () => postalCodeRequestIdRef.current !== requestId
 
     const applyPostalCodes = (result: CheckoutPostalCodeResult) => {
       const postalCodes = result.postalCodes.filter((code) => /^\d{4}$/.test(code))
       setPostalCodeOptions(postalCodes)
+      setPostalCodesLoadedFor(locality)
 
       // Igual que en el efecto de localidades: no pisar un destino que la
       // cotización real ya confirmó válido (fast path desde el perfil
       // guardado). El catálogo sigue sirviendo para poblar el selector.
       if (shippingQuoteCurrentRef.current) return
 
-      const currentPostalCode = formData.cpDestino.trim()
-      const nextPostalCode = resolvePostalCodeFromCatalog(
-        postalCodes,
-        currentPostalCode,
-      )
 
       setFormData((prev) => {
         if (
@@ -1539,7 +1584,8 @@ export default function CheckoutPage() {
         const next = {
           ...prev,
           localidad: normalizeArgentineLocality(result.locality),
-          cpDestino: nextPostalCode,
+          // Un código postal ya escrito nunca se pisa en silencio: el servidor lo valida al cotizar.
+          cpDestino: prev.cpDestino || (postalCodeClearedRef.current ? "" : resolvePostalCodeFromCatalog(postalCodes, "")),
         }
         if (
           next.localidad === prev.localidad &&
@@ -1589,11 +1635,9 @@ export default function CheckoutPage() {
       })
   }, [
     postalCodeRetryNonce,
-    formData.cpDestino,
     formData.localidad,
     formData.provincia,
     manualLocalityMode,
-    manualPostalCodeMode,
   ])
 
   const shippingQuoteDestination = {
@@ -1620,7 +1664,10 @@ export default function CheckoutPage() {
   // es una herramienta de edición aparte (ver los dos efectos anteriores).
   // El backend (`/api/andreani/cotizar`) valida el destino real por su
   // cuenta y es la autoridad final.
-  const isDestinationQuotable = isQuotableDestination(shippingQuoteDestination)
+  // Mientras se escribe la localidad, se busca el código postal o ya se sabe
+  // que no corresponde, todavía no hay un destino: no se cotiza.
+  const isDestinationSettling = typingLocality || postalAssist.unsettled
+  const isDestinationQuotable = isQuotableDestination(shippingQuoteDestination) && !isDestinationSettling
 
   // Lo que eligió el cliente al recibir un 409 (incluido el destino canónico
   // de la cotización): si lo cambia, el total del servidor ya no corresponde
@@ -1684,7 +1731,9 @@ export default function CheckoutPage() {
           ? "Seleccioná una provincia."
           : !payload.localidad
             ? "Seleccioná una localidad."
-            : "Seleccioná un código postal.",
+            : payload.cpDestino.length === 4
+              ? "Confirmá tu domicilio para calcular el envío."
+              : "Seleccioná un código postal.",
       )
       return
     }
@@ -1763,7 +1812,14 @@ export default function CheckoutPage() {
       const selectable = localDeliveryAvailableRef.current
         ? [{ key: LOCAL_DELIVERY_OPTION_KEY }, ...options]
         : options
-      setSelectedShippingKey((current) => {
+      const chosen = shippingChosenRef.current ? selectedShippingKeyRef.current : null
+      if (chosen && chosen !== LOCAL_DELIVERY_OPTION_KEY && !selectable.some((option) => option.key === chosen)) {
+        shippingChosenRef.current = false
+        shippingSuggestionBlockedRef.current = true
+        setSelectedShippingKey(null)
+        setShippingChangeNotice("La opción de envío que habías elegido ya no está disponible para esta compra. Elegí otra.")
+        setCurrentStep((step) => (step > 2 ? 2 : step))
+      } else setSelectedShippingKey((current) => {
         const next = resolveCheckoutShippingSelection(current, selectable, {
           suggest: !shippingSuggestionBlockedRef.current,
           primaryCarrier,
@@ -1931,12 +1987,9 @@ export default function CheckoutPage() {
     setShippingMessageTone("info")
     setShippingMessage("")
 
-    // Timer puramente informativo: no cancela nada. La request compartida
-    // (`getShippingQuoteOptions`) no depende de este efecto para seguir
-    // viva -- si esta selección deja de ser la vigente, `isStale()` ignora
-    // el resultado cuando llegue, pero la request sigue su curso para quien
-    // más la necesite (otro consumidor, o esta misma clave si el usuario
-    // vuelve a este destino).
+    // Timer puramente informativo: no cancela nada. Si esta selección deja de
+    // ser la vigente, `isStale()` ignora el resultado y la request compartida
+    // (`getShippingQuoteOptions`) se cancela, salvo que alguien más la espere.
     const slowNoticeTimer = setTimeout(() => {
       if (isStale()) return
       setShippingMessageTone("info")
@@ -1945,12 +1998,13 @@ export default function CheckoutPage() {
 
     // Un transportista adicional que falla no afecta al resto: sus opciones
     // simplemente no se muestran.
+    const obsolete = new AbortController()
     const correoRequest: Promise<CorreoArgentinoQuoteRawOption[]> = correoArgentinoCheckoutEnabled
-      ? getCorreoArgentinoQuoteOptions(requestPayload).catch(() => [])
+      ? getCorreoArgentinoQuoteOptions(requestPayload, obsolete.signal).catch(() => [])
       : Promise.resolve([])
 
     Promise.all([
-      getShippingQuoteOptions(requestPayload).then(
+      getShippingQuoteOptions(requestPayload, obsolete.signal).then(
         (value) => ({ ok: true as const, value }),
         (error: unknown) => ({ ok: false as const, error }),
       ),
@@ -1971,6 +2025,10 @@ export default function CheckoutPage() {
         clearTimeout(slowNoticeTimer)
         if (!isStale()) setShippingLoading(false)
       })
+    return () => {
+      clearTimeout(slowNoticeTimer)
+      obsolete.abort()
+    }
   }, [isDestinationQuotable, shippingQuoteCacheKey, correoArgentinoCheckoutEnabled, primaryCarrier, shippingSelectorEnabled, selectorContextKey, shippingRetryNonce])
 
   const handleInputChange = (
@@ -1995,8 +2053,10 @@ export default function CheckoutPage() {
       normalizedValue = value.replace(/\D/g, "").slice(0, 8)
     }
 
-    if (name === "cpDestino") {
-      normalizedValue = value.replace(/\D/g, "").slice(0, 4)
+    // Localidad escrita a mano: el aviso del código postal anterior ya no aplica.
+    if (name === "localidad") {
+      postalAssist.reset()
+      setTypingLocality(true)
     }
 
     if (name === "calle") {
@@ -2069,14 +2129,13 @@ export default function CheckoutPage() {
     setPostalCodeOptions([])
     setPostalCodeLoadError("")
     setManualLocalityMode(false)
-    setManualPostalCodeMode(false)
 
+    const previous = { province: formData.provincia, locality: formData.localidad }
     setFormData((prev) => {
       const next = {
         ...prev,
         provincia: normalizedValue,
         localidad: "",
-        cpDestino: "",
       }
 
       next.direccion = formatDeliveryAddress({
@@ -2091,6 +2150,7 @@ export default function CheckoutPage() {
 
       return next
     })
+    if (!postalAssist.selected({ province: normalizedValue, locality: "" }, previous)) setPostalCode("")
   }
 
   const isRecipientStepValid =
@@ -2366,6 +2426,8 @@ export default function CheckoutPage() {
     submissionInFlightRef.current = true
     setIsProcessing(true)
     setCheckoutError("")
+    // Con el pedido creado sigue bloqueado hasta salir de la pantalla.
+    let leaving = false
 
     try {
       const liveReservation = await getCartStockReservation(cartSessionId)
@@ -2532,6 +2594,7 @@ export default function CheckoutPage() {
         // Pagado con saldo: el servidor ya lo confirmó; /checkout/success lo
         // verifica y descuenta sólo estos productos del carrito.
         trackPurchase(data.order_id, data.guest_token)
+        leaving = true
         customerCredit.clearAppliedAmount()
         await customerCredit.reload()
         storeGuestOrderToken(data.order_id, data.guest_token)
@@ -2552,6 +2615,7 @@ export default function CheckoutPage() {
         // Si la reserva de 20 minutos vence, el carrito queda intacto. La
         // sesión comprometida con el pedido no se reutiliza.
         trackPurchase(data.order_id, data.guest_token)
+        leaving = true
         customerCredit.clearAppliedAmount()
         await customerCredit.reload()
         storeGuestOrderToken(data.order_id, data.guest_token)
@@ -2571,12 +2635,15 @@ export default function CheckoutPage() {
       // Mercado Pago: el carrito se descuenta cuando el webhook confirme el
       // pago (al volver, o en cualquier visita posterior), nunca antes.
       if (data.order_id) trackPurchase(data.order_id, data.guest_token)
+      leaving = true
       window.location.href = data.init_point
     } catch {
       setCheckoutError(PUBLIC_ERROR_MESSAGES.generic)
     } finally {
-      submissionInFlightRef.current = false
-      setIsProcessing(false)
+      if (!leaving) {
+        submissionInFlightRef.current = false
+        setIsProcessing(false)
+      }
       setMercadoPagoConfirmOpen(false)
     }
   }
@@ -2588,13 +2655,12 @@ export default function CheckoutPage() {
     if (invalidField === "localidad") setInvalidField(null)
     setPostalCodeOptions([])
     setPostalCodeLoadError("")
-    setManualPostalCodeMode(false)
 
+    const previous = { province: formData.provincia, locality: formData.localidad }
     setFormData((prev) => {
       const next = {
         ...prev,
         localidad: normalizedValue,
-        cpDestino: "",
       }
       next.direccion = formatDeliveryAddress({
         street: next.calle,
@@ -2607,9 +2673,11 @@ export default function CheckoutPage() {
       })
       return next
     })
+    postalCodeClearedRef.current = false
+    if (!postalAssist.selected({ province: formData.provincia, locality: normalizedValue }, previous)) setPostalCode("")
   }
 
-  const handlePostalCodeChange = (value: string) => {
+  const setPostalCode = (value: string) => {
     hasEditedCheckoutFormRef.current = true
     if (invalidField === "cpDestino") setInvalidField(null)
 
@@ -2628,14 +2696,27 @@ export default function CheckoutPage() {
     })
   }
 
-  const handleManualPostalCodeInputChange = (
+  /** Escrito: al completarse, busca su provincia y localidad. */
+  const handlePostalCodeInputChange = (
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
-    handlePostalCodeChange(e.target.value.replace(/\D/g, "").slice(0, 4))
+    const value = e.target.value.replace(/\D/g, "").slice(0, 4)
+    postalCodeClearedRef.current = value === ""
+    setPostalCode(value)
+    postalAssist.typed(value)
+    // Sin código, se ofrecen los de la localidad.
+    if (value === "" && postalCodeOptions.length === 0) setPostalCodeRetryNonce((current) => current + 1)
+  }
+
+  /** Elegido entre los de la localidad: ya es compatible. */
+  const handlePostalCodeSelect = (value: string) => {
+    setPostalCode(value)
+    postalAssist.reset()
   }
 
   const handleEnableManualLocality = () => {
     hasEditedCheckoutFormRef.current = true
+    postalAssist.reset()
     setManualLocalityMode(true)
     setLocalityLoadError("")
     setLocalitiesLoading(false)
@@ -2646,8 +2727,9 @@ export default function CheckoutPage() {
   }
 
   const handleDisableManualLocality = () => {
+    setTypingLocality(false)
+    postalAssist.reset()
     setManualLocalityMode(false)
-    setManualPostalCodeMode(false)
 
     setFormData((prev) => {
       const next = { ...prev, localidad: "", cpDestino: "" }
@@ -2664,20 +2746,16 @@ export default function CheckoutPage() {
     })
   }
 
-  const handleEnableManualPostalCode = () => {
-    hasEditedCheckoutFormRef.current = true
-    setManualPostalCodeMode(true)
-  }
-
-  const cpEntryIsManual = manualLocalityMode || manualPostalCodeMode
-  // "Sin códigos postales disponibles" es solo para el resultado real y
-  // válido de cero CP -- si la request falló (timeout, red, servicio no
-  // disponible), `postalCodeLoadError` lo intercepta antes.
-  const showManualPostalCodeOption =
-    !cpEntryIsManual &&
+  // Solo para el resultado real y válido de cero CP -- si la request falló
+  // (timeout, red, servicio no disponible), `postalCodeLoadError` lo
+  // intercepta antes.
+  const noPostalCodes =
+    !manualLocalityMode &&
     Boolean(formData.localidad) &&
+    postalCodesLoadedFor === formData.localidad.trim() &&
     !postalCodesLoading &&
     !postalCodeLoadError &&
+    !formData.cpDestino &&
     postalCodeOptions.length === 0
 
   if (isLoading || !user) return null
@@ -2931,7 +3009,37 @@ export default function CheckoutPage() {
                             <Input id="departamento" name="departamento" className={checkoutInputClassName} value={formData.departamento} onChange={handleInputChange} />
                           </div>
                         </div>
-                        <div className="space-y-0.5 sm:col-span-2">
+                        <div className="space-y-0.5">
+                          <Label htmlFor="cpDestino" className="text-white/75">
+                            <MapPin aria-hidden="true" className="size-3.5 text-[#4f8cc9]/65" />
+                            Código postal *
+                          </Label>
+                          <div ref={postalCodeAnchorRef} className="relative">
+                            <Input
+                              id="cpDestino"
+                              name="cpDestino"
+                              inputMode="numeric"
+                              className={getCheckoutInputClassName("cpDestino")}
+                              value={formData.cpDestino}
+                              onChange={handlePostalCodeInputChange}
+                              placeholder="Ej: 9410"
+                              maxLength={4}
+                              required
+                            />
+                            <div className="absolute inset-y-0 right-0.5 flex items-center">
+                              <PostalCodeSuggestions id="cpDestino" anchorRef={postalCodeAnchorRef} value={formData.cpDestino} codes={postalCodeOptions} loading={postalCodesLoading} onSelect={handlePostalCodeSelect} />
+                            </div>
+                          </div>
+                          <PostalCodeMessages
+                            state={postalAssist.state}
+                            current={{ province: formData.provincia, locality: formData.localidad }}
+                            onChoose={postalAssist.choose}
+                            loadError={postalCodeLoadError}
+                            onRetry={() => setPostalCodeRetryNonce((current) => current + 1)}
+                            noCodes={noPostalCodes}
+                          />
+                        </div>
+                        <div className="space-y-0.5">
                           <Label htmlFor="provincia" className="text-white/75">
                             <MapPin aria-hidden="true" className="size-3.5 text-[#4f8cc9]/65" />
                             Provincia *
@@ -2951,7 +3059,7 @@ export default function CheckoutPage() {
                             </p>
                           )}
                         </div>
-                        <div className="space-y-0.5">
+                        <div className="space-y-0.5 sm:col-span-2">
                           <Label htmlFor="localidad" className="text-white/75">
                             <MapPin aria-hidden="true" className="size-3.5 text-[#4f8cc9]/65" />
                             Localidad *
@@ -2964,6 +3072,10 @@ export default function CheckoutPage() {
                                 className={getCheckoutInputClassName("localidad")}
                                 value={formData.localidad}
                                 onChange={handleInputChange}
+                                onBlur={() => {
+                                  setTypingLocality(false)
+                                  postalAssist.verify()
+                                }}
                                 placeholder="Ingresá tu localidad"
                                 maxLength={80}
                                 required
@@ -3015,92 +3127,6 @@ export default function CheckoutPage() {
                             </p>
                           )}
                         </div>
-                        <div className="space-y-0.5">
-                          <Label htmlFor="cpDestino" className="text-white/75">
-                            <MapPin aria-hidden="true" className="size-3.5 text-[#4f8cc9]/65" />
-                            Código postal *
-                          </Label>
-                          {cpEntryIsManual ? (
-                            <Input
-                              id="cpDestino"
-                              name="cpDestino"
-                              inputMode="numeric"
-                              className={getCheckoutInputClassName("cpDestino")}
-                              value={formData.cpDestino}
-                              onChange={handleManualPostalCodeInputChange}
-                              placeholder="Ej: 9410"
-                              maxLength={4}
-                              required
-                            />
-                          ) : (
-                            <>
-                              <GeographicSelect
-                                id="cpDestino"
-                                value={formData.cpDestino}
-                                options={postalCodeSelectOptions}
-                                onChange={handlePostalCodeChange}
-                                placeholder={
-                                  postalCodeLoadError
-                                    ? "No disponible"
-                                    : showManualPostalCodeOption
-                                      ? "Sin códigos postales disponibles"
-                                      : "Seleccioná un código postal"
-                                }
-                                loading={postalCodesLoading}
-                                loadingLabel="Cargando códigos postales…"
-                                disabled={
-                                  !formData.localidad ||
-                                  postalCodesLoading ||
-                                  postalCodeOptions.length === 0
-                                }
-                                locked={postalCodeOptions.length === 1}
-                                compact
-                                errorMessage={postalCodeLoadError}
-                                ariaLabel="Seleccionar código postal"
-                                invalid={invalidField === "cpDestino"}
-                              />
-                              {postalCodeLoadError && (
-                                <div className="space-y-0.5">
-                                  <p className="text-xs font-semibold text-red-300">
-                                    {postalCodeLoadError}
-                                  </p>
-                                  <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                                    <button
-                                      type="button"
-                                      onClick={() =>
-                                        setPostalCodeRetryNonce((current) => current + 1)
-                                      }
-                                      className={checkoutManualToggleClassName}
-                                    >
-                                      Reintentar
-                                    </button>
-                                    <button
-                                      type="button"
-                                      onClick={handleEnableManualPostalCode}
-                                      className={checkoutManualToggleClassName}
-                                    >
-                                      Ingresar código postal manualmente
-                                    </button>
-                                  </div>
-                                </div>
-                              )}
-                              {showManualPostalCodeOption && (
-                                <div className="space-y-0.5">
-                                  <p className="text-xs text-white/50">
-                                    No encontramos códigos postales para esta localidad.
-                                  </p>
-                                  <button
-                                    type="button"
-                                    onClick={handleEnableManualPostalCode}
-                                    className={checkoutManualToggleClassName}
-                                  >
-                                    Ingresar código postal manualmente
-                                  </button>
-                                </div>
-                              )}
-                            </>
-                          )}
-                        </div>
                         <div className="space-y-0.5 sm:col-span-2">
                           <Label htmlFor="referencias" className="text-white/75">Referencias opcionales</Label>
                           <Input id="referencias" name="referencias" className={checkoutInputClassName} value={formData.referencias} onChange={handleInputChange} />
@@ -3130,7 +3156,7 @@ export default function CheckoutPage() {
                     Método de envío
                   </h2>
 
-                  {shippingSelectorEnabled && shippingChangeNotice ? (
+                  {shippingChangeNotice ? (
                     <CheckoutNotice tone="error">{shippingChangeNotice}</CheckoutNotice>
                   ) : null}
                   {shippingSelectorEnabled ? (
@@ -3203,6 +3229,8 @@ export default function CheckoutPage() {
                           onClick={() => {
                             shippingSuggestionBlockedRef.current = false
                             setSelectedShippingKey(option.key)
+                            shippingChosenRef.current = true
+                            setShippingChangeNotice("")
                             setShippingSelectionMissing(false)
                             // Otra opción (domicilio u otro transportista/servicio)
                             // no arrastra la sucursal elegida antes: cada opción
@@ -3525,7 +3553,12 @@ export default function CheckoutPage() {
                 {currentStep < 3 ? (
                   <button
                     type="button"
-                    onClick={goToNextStep}
+                    onClick={({ currentTarget, detail }) => {
+                      // El segundo clic de un doble clic no avanza otro paso.
+                      if (detail > 1) return
+                      if (currentStep === 1 && postalAssist.resumeAfterLookup(() => currentTarget.click())) return
+                      goToNextStep()
+                    }}
                     disabled={!areCriticalCheckoutStatesReady || reservationPending || reservationExpired}
                     className={cn(
                       "h-10 min-w-140px px-5 text-sm",

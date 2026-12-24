@@ -5,11 +5,14 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { Check, Eye, EyeOff, Hash, Lock, Mail, MapPin, User } from "lucide-react"
 
-import { useAuth } from "@/context/auth-context"
+import { useAuth, type RegisterResult } from "@/context/auth-context"
 import { InputField, TextareaField } from "@/components/account/account-form-fields"
 import { ArgentinaPhoneInput } from "@/components/phone/argentina-phone-input"
 import { PasswordRequirements } from "@/components/password-requirements"
+import { PostalCodeMessages } from "@/components/checkout/postal-code-assist"
 import { ProvinceSelect } from "@/components/province-select"
+import { usePostalCodeAssist } from "@/hooks/use-postal-code-assist"
+import { SIGNUP_CONNECTIVITY_ERROR } from "@/lib/auth/signup-errors"
 import { supabase } from "@/lib/supabase/client"
 import {
   buildDeliveryAddressDraft,
@@ -128,13 +131,21 @@ export function RegisterForm({ onSwitch }: { onSwitch: () => void }) {
   const [locality, setLocality] = useState("")
   const [province, setProvince] = useState("")
   const [postalCode, setPostalCode] = useState("")
+  const postalAssist = usePostalCodeAssist({
+    read: () => ({ province, locality, postalCode }),
+    apply: (destination) => { setProvince(destination.province); setLocality(destination.locality) },
+  })
   const [phone, setPhone] = useState("")
   const [references, setReferences] = useState("")
   const [password, setPassword] = useState("")
   const [showPass, setShowPass] = useState(false)
   const [error, setError] = useState("")
   const [loading, setLoading] = useState(false)
+  // Gate síncrono contra doble envío: `loading` recién deshabilita el botón en el próximo render.
+  const submitInFlight = useRef(false)
   const [pendingUserId, setPendingUserId] = useState("")
+  // Cuenta creada que no necesita confirmar el correo: sólo falta iniciar sesión.
+  const [accountReady, setAccountReady] = useState(false)
   const [confirmationHandoff, setConfirmationHandoff] = useState("")
   const [confirmationValidated, setConfirmationValidated] = useState(false)
   const [confirmationMessage, setConfirmationMessage] = useState("")
@@ -236,9 +247,12 @@ export function RegisterForm({ onSwitch }: { onSwitch: () => void }) {
     pendingUserId,
   ])
 
-  const handleSubmit = async (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
+    if (submitInFlight.current) return
     setError("")
+    const form = e.currentTarget
+    if (postalAssist.resumeAfterLookup(() => form.requestSubmit())) return
 
     if (!meetsPasswordRequirements(password)) {
       setError("La contraseña no cumple los requisitos.")
@@ -294,6 +308,7 @@ export function RegisterForm({ onSwitch }: { onSwitch: () => void }) {
       return
     }
 
+    submitInFlight.current = true
     setLoading(true)
     const result = await register({
       username,
@@ -311,11 +326,18 @@ export function RegisterForm({ onSwitch }: { onSwitch: () => void }) {
       postalCode,
       phone,
       references,
-    })
+    }).catch((): RegisterResult => ({ ok: false, error: SIGNUP_CONNECTIVITY_ERROR }))
+    // Con la cuenta creada se reemplaza el formulario: sólo un error habilita otro intento.
+    if (!result.ok) submitInFlight.current = false
     setLoading(false)
 
     if (!result.ok) {
       setError(result.error || "Ocurrió un error.")
+      return
+    }
+
+    if (!result.requiresConfirmation) {
+      setAccountReady(true)
       return
     }
 
@@ -324,6 +346,26 @@ export function RegisterForm({ onSwitch }: { onSwitch: () => void }) {
     setConfirmationValidated(false)
     setConfirmationMessage("")
     confirmationCompletionStarted.current = false
+  }
+
+  if (accountReady) {
+    return (
+      <div className="space-y-5 text-center">
+        <div className="mx-auto flex size-16 items-center justify-center rounded-full border border-emerald-400/25 bg-emerald-500/10">
+          <Check className="size-9 text-emerald-400" />
+        </div>
+        <p role="status" className="text-sm leading-6 text-white/60">
+          Tu cuenta ya está creada. Iniciá sesión para continuar.
+        </p>
+        <button
+          type="button"
+          onClick={onSwitch}
+          className="h-11 w-full cursor-pointer rounded-xl bg-white text-sm font-semibold text-black transition-opacity hover:opacity-90"
+        >
+          Iniciar sesión
+        </button>
+      </div>
+    )
   }
 
   if (pendingUserId && confirmationHandoff) {
@@ -378,7 +420,7 @@ export function RegisterForm({ onSwitch }: { onSwitch: () => void }) {
         <InputField label="Número" type="tel" value={streetNumber} onChange={(value) => setStreetNumber(onlyDigits(value, 8))} placeholder="1234" icon={Hash} maxLength={8} inputMode="numeric" />
         <InputField label="Piso opcional" type="text" value={floor} onChange={setFloor} placeholder="3" icon={Hash} maxLength={12} />
         <InputField label="Departamento opcional" type="text" value={apartment} onChange={(value) => setApartment(value.toLocaleUpperCase("es-AR"))} placeholder="B" icon={Hash} maxLength={12} />
-        <InputField label="Localidad" type="text" value={locality} onChange={setLocality} placeholder="Rosario" icon={MapPin} maxLength={60} />
+        <InputField label="Localidad" type="text" value={locality} onChange={(value) => { setLocality(value); postalAssist.reset() }} placeholder="Rosario" icon={MapPin} maxLength={60} />
       </div>
       <TextareaField
         label="Referencias"
@@ -392,9 +434,10 @@ export function RegisterForm({ onSwitch }: { onSwitch: () => void }) {
         <label className="block text-xs font-semibold uppercase tracking-widest text-white/60">
           Provincia
         </label>
-        <ProvinceSelect value={province} onChange={setProvince} />
+        <ProvinceSelect value={province} onChange={(value) => { setProvince(value); postalAssist.reset() }} />
       </div>
-      <InputField label="Código postal" type="tel" value={postalCode} onChange={(value) => setPostalCode(onlyDigits(value, FIELD_LIMITS.postalCode))} placeholder="1001" icon={Hash} maxLength={FIELD_LIMITS.postalCode} inputMode="numeric" />
+      <InputField label="Código postal" type="tel" value={postalCode} onChange={(value) => { const code = onlyDigits(value, FIELD_LIMITS.postalCode); setPostalCode(code); postalAssist.typed(code) }} placeholder="1001" icon={Hash} maxLength={FIELD_LIMITS.postalCode} inputMode="numeric" />
+      <PostalCodeMessages state={postalAssist.state} current={{ province, locality }} onChoose={postalAssist.choose} />
       <ArgentinaPhoneInput id="register-form-phone" label="Teléfono móvil" value={phone} onChange={setPhone} />
       {/* Requisitos ANTES del campo: el popup de Chrome/Password Manager se
           ancla debajo del input de contraseña al enfocarlo y lo tapa -- ver

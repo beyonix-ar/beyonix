@@ -1,4 +1,4 @@
-import { packingBadRequest, runPacking } from "@/lib/correo-argentino/simulator/packing-server"
+import { loadPackingPricing, packingBadRequest, runPacking } from "@/lib/correo-argentino/simulator/packing-server"
 import { authorizeCorreoSimulator, badRequest, CatalogItemError, NO_STORE, readJsonBody } from "@/lib/correo-argentino/simulator/server"
 import { parsePackingRequest } from "@/lib/packing/request"
 
@@ -13,7 +13,7 @@ export async function POST(request: Request) {
   if ("error" in auth) return auth.error
   try {
     const parsed = parsePackingRequest(await readJsonBody(request))
-    return Response.json(await runPacking(auth.admin, parsed, request.signal), { headers: NO_STORE })
+    return Response.json(await runPacking(auth.admin, parsed, request.signal, parsed.quote ? loadPackingPricing : null), { headers: NO_STORE })
   } catch (error) {
     const invalid = packingBadRequest(error) ?? badRequest(error)
     if (invalid) return invalid

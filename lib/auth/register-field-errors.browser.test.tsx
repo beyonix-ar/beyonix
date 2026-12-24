@@ -83,7 +83,7 @@ const stubs: Plugin = {
             postalCodesLoading: false,
             postalCodeLoadError: "",
             showManualPostalCodeOption: false,
-            retryPostalCodes: noop,
+            retryPostalCodes: noop, handlePostalCodeSelect: noop, noPostalCodes: false, postalAssist: null, choosePostalDestination: noop, resumeAfterPostalLookup: () => false,
             enableManualPostalCode: noop,
           }
         }`,
@@ -730,6 +730,27 @@ test("doble envío (doble toque + Enter durante una conexión lenta): una sola s
     await page.press("#references", "Enter")
     await page.press("#email", "Enter")
     await page.waitForSelector("text=Cuenta creada con éxito!", { timeout: 10_000 })
+    assert.equal((await registerCalls(page)).length, 1)
+  } finally {
+    await close(page)
+  }
+})
+
+test("cuenta creada: un Enter antes de salir de la pantalla no vuelve a registrarla", async () => {
+  const page = await open()
+  try {
+    await fillAll(page)
+    // En el mismo instante en que aparece el éxito, sin depender de cuánto dura el aviso.
+    await page.evaluate(() => {
+      new MutationObserver((_, observer) => {
+        if (!document.body.textContent?.includes("Cuenta creada con éxito!")) return
+        observer.disconnect()
+        document.querySelector("form")?.requestSubmit()
+        ;(window as unknown as { __retried: boolean }).__retried = true
+      }).observe(document.body, { childList: true, subtree: true, characterData: true })
+    })
+    await submit(page)
+    await page.waitForFunction(() => (window as unknown as { __retried?: boolean }).__retried)
     assert.equal((await registerCalls(page)).length, 1)
   } finally {
     await close(page)

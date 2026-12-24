@@ -1,39 +1,48 @@
 "use client"
 
-import { useEffect, useRef, useState } from "react"
+import { useEffect, useState } from "react"
+import Link from "next/link"
 import { Minus, Plus, Trash2 } from "lucide-react"
 
+import { AdminTerritorialFields } from "@/app/admin/components/territorial-fields"
 import { AdminButton, AdminInfoBlock, AdminSection, AdminSelect } from "@/app/admin/components/admin-controls"
 import { adminJson } from "@/app/admin/sections/facturacion-manual/manual-invoice-client"
 import { CarrierBranchList } from "@/components/checkout/carrier-branch-list"
-import { GeographicSelect } from "@/components/checkout/geographic-select"
 import { ShippingSelector } from "@/components/checkout/shipping-selector"
-import { getLocalitiesForProvince, getPostalCodesForLocality } from "@/lib/andreani/checkout-quote-client"
+import { useTerritorialSelector } from "@/hooks/use-territorial-selector"
+import { normalizePostalCode } from "@/lib/correo-argentino/simulator/zones"
 import type { CatalogProductView } from "@/lib/correo-argentino/simulator/server"
 import { formatWholeARS } from "@/lib/legal/shipping-terms"
 import type { CheckoutShippingOptionKey, CheckoutShippingProvider } from "@/lib/shipping/checkout-shipping-options"
 import { toLocalClock, type LocalDeliverySchedule } from "@/lib/shipping/local-delivery-schedule"
 import type { PreviewRequest, PreviewResponse } from "@/lib/shipping/multicarrier/admin-types"
+import { CARRIER_ISSUES } from "@/lib/shipping/multicarrier/carrier-issues"
 import type { CarrierRules } from "@/lib/shipping/multicarrier/modalities"
 import { buildShippingOptionGroups, keepShippingSelection, SHIPPING_PROVIDER_NAMES } from "@/lib/shipping/multicarrier/option-cards"
-import { ARGENTINA_PROVINCES } from "@/lib/validation/account-fields"
 import { cn } from "@/lib/utils"
+import { ShippingBreakdownDetails } from "../shipping-breakdown-details"
+import type { CarriersTabId } from "./carriers-api"
 import { Field, Input, Switch } from "./carriers-ui"
 
 interface Line { productId: number; variantId: number | null; name: string; quantity: number }
 const PROVIDERS: CheckoutShippingProvider[] = ["beyonix", "correo_argentino", "andreani"]
-const provinceOptions = ARGENTINA_PROVINCES.map((name) => ({ value: name, label: name }))
+const INITIAL_DESTINATION = { province: "SANTA FE", locality: "Rosario", postalCode: "2000" }
 
-export function PreviewTab({ rules, schedule, scheduleError, now }: { rules: CarrierRules; schedule: LocalDeliverySchedule; scheduleError: string | null; now: string }) {
+export function PreviewTab({ rules, schedule, scheduleError, now, goTo }: { rules: CarrierRules; schedule: LocalDeliverySchedule; scheduleError: string | null; now: string; goTo: (tab: CarriersTabId) => void }) {
   const [lines, setLines] = useState<Line[]>([])
-  const [destination, setDestination] = useState({ provincia: "Santa Fe", localidad: "Rosario", cpDestino: "2000" })
+  const territorial = useTerritorialSelector(INITIAL_DESTINATION)
+  const destination = { provincia: territorial.province, localidad: territorial.locality, cpDestino: normalizePostalCode(territorial.postalCode)?.postalCode ?? "" }
   const [enabled, setEnabled] = useState<Record<CheckoutShippingProvider, boolean>>({ beyonix: true, correo_argentino: true, andreani: true })
   const [simulatedNow, setSimulatedNow] = useState(() => { const clock = toLocalClock(new Date(now)); return `${clock.date}T${clock.time}` })
   const [accreditedAt, setAccreditedAt] = useState("")
   const [payment, setPayment] = useState<PreviewRequest["payment"]>("mercadopago")
   const [mobile, setMobile] = useState(false)
   const [selected, setSelected] = useState<CheckoutShippingOptionKey | null>(null)
-  const [branch, setBranch] = useState<string | null>(null)
+  // La sucursal elegida vale sólo para el destino en que se eligió.
+  const [chosenBranch, setChosenBranch] = useState<{ destination: string; id: string } | null>(null)
+  const destinationKey = JSON.stringify(destination)
+  const branch = chosenBranch?.destination === destinationKey ? chosenBranch.id : null
+  const setBranch = (id: string | null) => setChosenBranch(id === null ? null : { destination: destinationKey, id })
   const [answer, setAnswer] = useState<{ key: string; data: PreviewResponse | null; error: string } | null>(null)
 
   const request: PreviewRequest = {
@@ -66,11 +75,11 @@ export function PreviewTab({ rules, schedule, scheduleError, now }: { rules: Car
 
   return (
     <>
-      <AdminInfoBlock tone="info">Usa productos y precios reales, sin efectos: no crea pedidos, no reserva stock, no inicia pagos ni genera envíos. Toma los cambios de las otras pestañas aunque no estén guardados.</AdminInfoBlock>
+      <AdminInfoBlock tone="info">Usa productos y precios reales, sin crear pedidos, pagos ni envíos. Incluye los cambios de las otras pestañas aunque no estén guardados.</AdminInfoBlock>
       <div className="grid gap-5 xl:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
         <div className="space-y-5">
           <AdminSection title="Carrito"><Cart lines={lines} onChange={setLines} /></AdminSection>
-          <AdminSection title="Destino"><Destination value={destination} onChange={(next) => { setDestination(next); setBranch(null) }} /></AdminSection>
+          <AdminSection title="Destino"><AdminTerritorialFields id="preview" territorial={territorial} /></AdminSection>
           <AdminSection title="Momento y pago">
             <div className="space-y-4">
               <Field label="Fecha y hora de la visita"><Input type="datetime-local" value={simulatedNow} onChange={(event) => setSimulatedNow(event.target.value)} /></Field>
@@ -92,10 +101,40 @@ export function PreviewTab({ rules, schedule, scheduleError, now }: { rules: Car
             {branches.length ? <CarrierBranchList branches={branches} selectedId={branch} onSelect={setBranch} /> : null}
             {data ? <Summary data={data} shipping={option?.finalPrice ?? null} localSelected={option?.provider === "beyonix"} /> : null}
           </div>
-          {data ? <ul className="mt-5 space-y-1.5 border-t border-white/8 pt-4 text-sm text-white/65">{data.carriers.map((carrier) => <li key={carrier.provider} data-preview-carrier={carrier.provider} data-status={carrier.status}><strong className="text-white">{SHIPPING_PROVIDER_NAMES[carrier.provider]}:</strong> {carrier.message}</li>)}</ul> : null}
+          {data ? <CarrierResults data={data} goTo={goTo} /> : null}
         </AdminSection>
       </div>
     </>
+  )
+}
+
+/** Resultado por transportista: importe con su desglose, o qué falta y dónde se resuelve. */
+function CarrierResults({ data, goTo }: { data: PreviewResponse; goTo: (tab: CarriersTabId) => void }) {
+  return (
+    <section className="mt-5 border-t border-white/8 pt-4" aria-label="Detalle para administración">
+      <h3 className="mb-3 text-sm font-black text-white">Detalle para administración</h3>
+      <ul className="space-y-4">
+        {data.carriers.map((carrier) => {
+          const issue = carrier.issue ? CARRIER_ISSUES[carrier.issue] : null
+          const breakdowns = data.options.flatMap((option) => (option.provider === carrier.provider && data.breakdowns[option.key] ? [{ key: option.key, breakdown: data.breakdowns[option.key] }] : []))
+          return (
+            <li key={carrier.provider} className="space-y-2 text-sm" data-preview-carrier={carrier.provider} data-status={carrier.status} data-issue={carrier.issue ?? undefined}>
+              <p className="text-white/70"><strong className="text-white">{SHIPPING_PROVIDER_NAMES[carrier.provider]}{issue ? `: ${issue.title}.` : "."}</strong> {carrier.message}{" "}
+                {!issue?.action ? null : "href" in issue.action
+                  ? <Link href={issue.action.href} className="font-bold text-beyonix-cyan hover:underline">{issue.action.label}</Link>
+                  : <button type="button" className="font-bold text-beyonix-cyan hover:underline" onClick={() => { if (issue.action && "tab" in issue.action) goTo(issue.action.tab) }}>{issue.action.label}</button>}
+              </p>
+              {breakdowns.map(({ key, breakdown }) => (
+                <div key={key} className="pl-3">
+                  {breakdowns.length > 1 ? <p className="mb-1 font-semibold text-white">{breakdown.modality}</p> : null}
+                  <ShippingBreakdownDetails breakdown={breakdown} />
+                </div>
+              ))}
+            </li>
+          )
+        })}
+      </ul>
+    </section>
   )
 }
 
@@ -150,38 +189,6 @@ function Cart({ lines, onChange }: { lines: Line[]; onChange: (lines: Line[]) =>
           <AdminButton size="icon" variant="ghost" aria-label={`Eliminar ${line.name}`} onClick={() => onChange(lines.filter((_, position) => position !== index))}><Trash2 className="size-4" /></AdminButton>
         </li>
       ))}</ul>
-    </div>
-  )
-}
-
-function Destination({ value, onChange }: { value: PreviewRequest["destination"]; onChange: (value: PreviewRequest["destination"]) => void }) {
-  const [catalog, setCatalog] = useState<{ province: string; names: string[]; error: string } | null>(null)
-  const latest = useRef(value)
-  useEffect(() => { latest.current = value }, [value])
-  const province = value.provincia
-  useEffect(() => {
-    let cancelled = false
-    getLocalitiesForProvince(province)
-      .then((items) => { if (!cancelled) setCatalog({ province, names: items.map((item) => item.name), error: "" }) })
-      .catch(() => { if (!cancelled) setCatalog({ province, names: [], error: "No se pudieron cargar las localidades: escribila a mano." }) })
-    return () => { cancelled = true }
-  }, [province])
-  const current = catalog?.province === province ? catalog : null
-  const names = current && value.localidad && !current.names.includes(value.localidad) ? [value.localidad, ...current.names] : current?.names ?? (value.localidad ? [value.localidad] : [])
-  const chooseLocality = (localidad: string) => {
-    onChange({ ...value, localidad, cpDestino: "" })
-    // Si la localidad tiene un único código postal, se completa solo.
-    void getPostalCodesForLocality(province, localidad).then(({ postalCodes }) => {
-      const now = latest.current
-      if (postalCodes.length === 1 && now.provincia === province && now.localidad === localidad && !now.cpDestino) onChange({ ...now, cpDestino: postalCodes[0] })
-    }).catch(() => undefined)
-  }
-  return (
-    <div className="space-y-4">
-      <div><p className="mb-1 text-xs font-bold text-white/60">Provincia</p><GeographicSelect id="preview-province" ariaLabel="Provincia" placeholder="Seleccioná una provincia" value={value.provincia} options={provinceOptions} onChange={(provincia) => onChange({ provincia, localidad: "", cpDestino: "" })} /></div>
-      {current?.error ? <Field label="Localidad"><Input value={value.localidad} maxLength={120} onChange={(event) => onChange({ ...value, localidad: event.target.value })} /><span className="mt-1 block text-xs text-white/75">{current.error}</span></Field>
-        : <div><p className="mb-1 text-xs font-bold text-white/60">Localidad</p><GeographicSelect id="preview-locality" ariaLabel="Localidad" placeholder="Seleccioná una localidad" searchable loading={!current} value={value.localidad} options={names.map((name) => ({ value: name, label: name }))} onChange={chooseLocality} /></div>}
-      <Field label="Código postal"><Input inputMode="numeric" maxLength={4} value={value.cpDestino} onChange={(event) => onChange({ ...value, cpDestino: event.target.value.replace(/\D/g, "").slice(0, 4) })} /></Field>
     </div>
   )
 }

@@ -1,18 +1,29 @@
 import assert from "node:assert/strict"
 import test from "node:test"
 
-import { filterGeographicOptions, LOCALITY_SEARCH_HINT, LOCALITY_SEARCH_MIN_CHARS } from "./locality-search.ts"
+import { filterGeographicOptions, homonymDetail } from "./locality-search.ts"
 
 const options = ["CÓRDOBA", "CORONEL MOLDES", "RÍO CUARTO", "VILLA MARÍA", "ÑORQUINCÓ"].map((label) => ({ value: label, label }))
+const search = (query: string) => filterGeographicOptions(options, query).map((option) => option.label)
 
-test("localidades: mínimo 3 caracteres, sin distinguir tildes, ñ ni mayúsculas", () => {
-  assert.equal(LOCALITY_SEARCH_MIN_CHARS, 3)
-  assert.equal(LOCALITY_SEARCH_HINT, "Escribí al menos 3 caracteres para buscar tu localidad")
-  assert.deepEqual(filterGeographicOptions(options, ""), [])
-  assert.deepEqual(filterGeographicOptions(options, "co"), [])
-  assert.deepEqual(filterGeographicOptions(options, " c o "), [], "los espacios no cuentan como caracteres")
-  assert.deepEqual(filterGeographicOptions(options, "cor").map((option) => option.label), ["CÓRDOBA", "CORONEL MOLDES"])
-  assert.deepEqual(filterGeographicOptions(options, "rio cu").map((option) => option.label), ["RÍO CUARTO"])
-  assert.deepEqual(filterGeographicOptions(options, "MARIA").map((option) => option.label), ["VILLA MARÍA"])
-  assert.deepEqual(filterGeographicOptions(options, "ñor").map((option) => option.label), ["ÑORQUINCÓ"])
+test("localidades: sin texto se ve la lista completa y se filtra desde el primer carácter", () => {
+  assert.deepEqual(search(""), options.map((option) => option.label))
+  assert.deepEqual(search("  "), options.map((option) => option.label))
+  assert.deepEqual(search("v"), ["VILLA MARÍA"])
+  assert.deepEqual(search("co"), ["CÓRDOBA", "CORONEL MOLDES", "ÑORQUINCÓ"], "también en el medio del nombre")
+})
+
+test("localidades: la búsqueda ignora tildes, ñ, mayúsculas y espacios", () => {
+  assert.deepEqual(search("cor"), ["CÓRDOBA", "CORONEL MOLDES"])
+  assert.deepEqual(search("rio cu"), ["RÍO CUARTO"])
+  assert.deepEqual(search("MARIA"), ["VILLA MARÍA"])
+  assert.deepEqual(search("ñor"), ["ÑORQUINCÓ"])
+  assert.deepEqual(search("zzz"), [])
+})
+
+test("homónimos: se aclara en qué departamentos está el nombre repetido", () => {
+  assert.equal(homonymDetail(undefined), undefined)
+  assert.equal(homonymDetail(["Rosario"]), undefined)
+  assert.equal(homonymDetail(["Avellaneda", "Lanús"]), "Hay 2: Avellaneda, Lanús. Se distingue por el código postal.")
+  assert.match(homonymDetail(["A", "B", "C", "D"])!, /^Hay 4: A, B, C…/)
 })

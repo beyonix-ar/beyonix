@@ -8,6 +8,7 @@ import postcss from "postcss"
 import { chromium, type Browser, type Page } from "playwright-core"
 
 import { adminConfigStubs, adminPageHtml, CONTRAST_AUDIT } from "../../admin/admin-config-browser-harness"
+import { mockDestinations } from "../../validation/destinations-mock.test-support"
 import type { AlternativeLogistics, PackingResponse } from "../../packing/api-types"
 import { defaultPackingConfig, EMPTY_RULE } from "../../packing/config"
 import type { PackingConfig, WeightMeasurement } from "../../packing/types"
@@ -78,6 +79,7 @@ async function open(theme: "dark" | "light" = "dark", viewport = { width: 1440, 
     const url = new URL(route.request().url())
     if (url.origin !== ORIGIN) return route.abort()
     if (!url.pathname.startsWith("/api/")) return route.fulfill({ contentType: "text/html; charset=utf-8", body: adminPageHtml(theme, css, bundle) })
+    if (url.pathname === "/api/andreani/destinos") return route.fulfill({ json: mockDestinations(url) })
     const path = url.pathname.replace("/api/admin/logistics/correo-argentino-simulator", "")
     if (path === "") return route.fulfill({ json: OVERVIEW })
     if (path === "/catalog") return route.fulfill({ json: { products: CATALOG.filter((item) => item.name.toLowerCase().includes((url.searchParams.get("q") ?? "").toLowerCase())) } })
@@ -113,8 +115,13 @@ async function open(theme: "dark" | "light" = "dark", viewport = { width: 1440, 
     return route.fulfill({ status: 599, json: { error: `inesperado ${path}` } })
   })
   await page.goto(ORIGIN)
-  await page.getByRole("tab", { name: "Armado automático" }).click()
+  await page.getByRole("tab", { name: "Simulador" }).click()
   return { page, errors, requests, close: () => context.close() }
+}
+/** Las subsecciones de Configuración avanzada se abren desde su propia navegación. */
+async function openAdvanced(page: Page, name: string) {
+  await page.getByRole("tab", { name: "Configuración avanzada" }).click()
+  await page.getByRole("navigation", { name: "Configuración avanzada" }).getByRole("button", { name, exact: true }).click()
 }
 async function add(page: Page, name: string) {
   await page.getByPlaceholder("Buscar por nombre o SKU…").fill(name.toLowerCase().slice(0, 8))
@@ -302,7 +309,7 @@ test("claro y oscuro, celular y tablet: contraste AA, sin desborde y cursores co
     await shot(page, `${theme}-${width}`)
     const audit = await page.evaluate(CONTRAST_AUDIT) as { audited: number; failures: string[] }
     // El encabezado compartido del admin es anterior a esta etapa (4,46:1).
-    assert.deepEqual(audit.failures.filter((failure) => !failure.startsWith("Logística · Correo Argentino")), [], `${theme} ${width}`)
+    assert.deepEqual(audit.failures.filter((failure) => !failure.startsWith("Logística ->")), [], `${theme} ${width}`)
     assert.ok(audit.audited > 40)
     assert.equal(await page.evaluate("document.documentElement.scrollWidth <= window.innerWidth + 1"), true, `desborde en ${theme} ${width}`)
     const wrong = await page.evaluate(`[...document.querySelectorAll("button, summary, [role=option], input[type=checkbox], input[type=range]")]
@@ -316,8 +323,9 @@ test("claro y oscuro, celular y tablet: contraste AA, sin desborde y cursores co
 
 test("cursor pointer en todas las pestañas existentes del módulo", async () => {
   const { page, close } = await open()
-  for (const name of ["Resumen", "Tarifas", "Zonas geográficas", "Embalaje y parámetros", "Simulador", "Configuración"]) {
-    await page.getByRole("tab", { name, exact: true }).click()
+  for (const name of ["Resumen", "Tarifas", "Simulador", "Zonas geográficas", "Embalaje y parámetros", "Motor de armado", "Calibración e historial", "Evidencias", "Integración"]) {
+    if (["Resumen", "Tarifas", "Simulador"].includes(name)) await page.getByRole("tab", { name, exact: true }).click()
+    else await openAdvanced(page, name)
     await page.waitForTimeout(80)
     const wrong = await page.evaluate(`[...document.querySelectorAll("button:not(:disabled), summary, input[type=checkbox]:not(:disabled), input[type=date]:not(:disabled), a[href]")]
       .filter((node) => node.getBoundingClientRect().width > 0 && getComputedStyle(node).cursor !== "pointer").map((node) => (node.getAttribute("aria-label") || node.textContent).trim())`)
@@ -470,7 +478,7 @@ test("automatización: revisión masiva con vista previa, peso medido y destino 
   database.config = { ...database.config, corrections: [{ productId: REAL.compresor.productId, variantId: null, weightG: 600, lengthCm: null, widthCm: null, heightCm: null }] }
 
   await page.reload()
-  await page.getByRole("tab", { name: "Armado automático" }).click()
+  await page.getByRole("tab", { name: "Simulador" }).click()
   assert.equal(await page.getByLabel("Código postal").inputValue(), "1193")
   await add(page, REAL.balanza.name)
   await add(page, REAL.compresor.name)

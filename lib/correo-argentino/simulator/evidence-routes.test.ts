@@ -3,8 +3,9 @@ import test, { mock } from "node:test"
 import { AuthClient } from "@supabase/supabase-js"
 
 import type { PackingResponse } from "../../packing/api-types.ts"
+import type { ShippingBreakdown } from "../../shipping/shipping-breakdown.ts"
 import { defaultPackingConfig } from "../../packing/config.ts"
-import type { AutoTariffPreview, AutoTariffResponse, EvidenceResponse, OverviewResponse, TariffDetailResponse } from "./api-types.ts"
+import type { ActivateAutoTariffResponse, AutoTariffPreview, AutoTariffResponse, EvidenceResponse, OverviewResponse, TariffDetailResponse } from "./api-types.ts"
 import { buildBaselineTariff } from "./baseline.ts"
 import { ADMIN, SUPER, setMode, setStatus, setup } from "./db.test-support.ts"
 import { evidenceSuggestions } from "./evidence.ts"
@@ -18,6 +19,10 @@ const API = "../../../app/api/admin/logistics/correo-argentino-simulator"
 const PRODUCT = { id: 1, nombre: "CAJA", sku: null, activo: true, precio: 1000, imagen: null, categoria_id: null, peso_empaquetado_kg: 1, largo_paquete_cm: 20, ancho_paquete_cm: 15, alto_paquete_cm: 10, producto_variantes: [] }
 
 type Database = Awaited<ReturnType<typeof setup>>
+/** Fallas de la base que arma cada prueba. `committed`: la activación ya se confirmó. Lo que lanza simula un corte de red. */
+const network = { committed: 0, reads: [] as string[], fault: null as null | ((path: string, committed: number) => Response | void) }
+/** Configuración de envíos de la tienda; la cambia cada prueba. */
+const store = { markup: 1, shipping: { defaultShippingCost: 0, freeShippingMinAmount: 1_000_000, shippingBonusMax: 3000, freeShippingMode: "full", logisticsBaseSubsidy: 0 } }
 async function withApi(run: (db: Database) => Promise<void>, role = "admin") {
   const previous = Object.fromEntries(Object.keys(ENV).map((name) => [name, process.env[name]]))
   Object.assign(process.env, ENV)
@@ -27,18 +32,34 @@ async function withApi(run: (db: Database) => Promise<void>, role = "admin") {
     const url = new URL(input instanceof Request ? input.url : String(input))
     assert.equal(url.hostname, HOST, "ninguna llamada externa")
     const path = url.pathname.replace("/rest/v1/", "")
+    network.reads.push(path)
+    const broken = path === "rpc/correo_sim_activate_tariff" ? undefined : network.fault?.(path, network.committed)
+    if (broken) return broken
     const single = (new Headers(init?.headers).get("accept") ?? "").includes("vnd.pgrst.object")
     const reply = (rows: unknown[]) => Response.json(single ? rows[0] ?? null : rows, { headers: { "content-range": `0-0/${rows.length}` } })
     if (path === "profiles") return Response.json({ id: ADMIN, email: "admin@beyonix.test", rol: role })
     if (path === "productos") return Response.json([PRODUCT])
+    if (path === "site_settings") {
+      const key = url.searchParams.get("key") ?? ""
+      const rows = Object.entries({ shipping: store.shipping, shipping_quote: { logisticsMarkupPercent: store.markup } }).filter(([name]) => key === "" || key === `eq.${name}` || (key.startsWith("in.") && key.includes(name)))
+      return reply(rows.map(([name, value]) => ({ key: name, value, updated_at: "2026-12-23T12:00:00+00:00" })))
+    }
+    if (path === "storefront_logistics_config") return reply([{ document: {}, row_version: 1 }])
+    if (/stock/.test(path)) return reply([])
     if (path === "packing_sim_config") return reply([{ document: {}, row_version: 1 }])
     if (path.startsWith("rpc/")) {
       const args = Object.entries(JSON.parse(String(init?.body)) as Record<string, unknown>)
       const list = args.map(([name], index) => `${name} => $${index + 1}`).join(", ")
       try {
         const { rows } = await db.query<{ r: unknown }>(`select to_jsonb(public.${path.slice(4)}(${list})) as r`, args.map(([, value]) => (value !== null && typeof value === "object" ? JSON.stringify(value) : value)))
+        if (path === "rpc/correo_sim_activate_tariff") {
+          network.committed += 1
+          const lost = network.fault?.(path, network.committed)
+          if (lost) return lost
+        }
         return Response.json(rows[0].r)
       } catch (error) {
+        if (error instanceof TypeError) throw error
         return Response.json({ code: "P0001", message: error instanceof Error ? error.message : "error" }, { status: 400 })
       }
     }
@@ -48,7 +69,9 @@ async function withApi(run: (db: Database) => Promise<void>, role = "admin") {
     const { rows } = await db.query<{ r: unknown }>(`select to_jsonb(t) as r from (select * from public.${path}${id && path !== "correo_sim_settings" ? " where id = $1" : ""}${order}) t`, id && path !== "correo_sim_settings" ? [id] : [])
     return reply(rows.map((row) => row.r))
   })
+  Object.assign(network, { committed: 0, reads: [], fault: null })
   try { await run(db) } finally {
+    network.fault = null
     claims.mock.restore()
     fetchMock.mock.restore()
     await db.close()
@@ -65,6 +88,7 @@ async function json<T>(response: Response, status = 200): Promise<T> {
 }
 const routes = async () => ({
   auto: await import(`${API}/auto-tariff/route.ts`) as typeof import("../../../app/api/admin/logistics/correo-argentino-simulator/auto-tariff/route.ts"),
+  activate: await import(`${API}/auto-tariff/activate/route.ts`) as typeof import("../../../app/api/admin/logistics/correo-argentino-simulator/auto-tariff/activate/route.ts"),
   evidence: await import(`${API}/evidence/route.ts`) as typeof import("../../../app/api/admin/logistics/correo-argentino-simulator/evidence/route.ts"),
   suggestions: await import(`${API}/evidence/suggestions/route.ts`) as typeof import("../../../app/api/admin/logistics/correo-argentino-simulator/evidence/suggestions/route.ts"),
   tariffs: await import(`${API}/tariffs/route.ts`) as typeof import("../../../app/api/admin/logistics/correo-argentino-simulator/tariffs/route.ts"),
@@ -86,7 +110,7 @@ const observation = (values: object = {}) => ({
 
 test("permisos: sin sesión 401, otros roles 403, sin leer ni escribir tarifas", async () => {
   const r = await routes()
-  const calls = (auth: boolean) => [r.auto.GET(request(undefined, "GET", auth)), r.auto.POST(request({ newVersion: false }, "POST", auth)), r.evidence.POST(request({}, "POST", auth)), r.suggestions.POST(request({}, "POST", auth))]
+  const calls = (auth: boolean) => [r.auto.GET(request(undefined, "GET", auth)), r.auto.POST(request({ newVersion: false }, "POST", auth)), r.activate.POST(request({ expectedSettingsRowVersion: 1 }, "POST", auth)), r.evidence.POST(request({}, "POST", auth)), r.suggestions.POST(request({}, "POST", auth))]
   await withApi(async (db) => { for (const response of await Promise.all(calls(false))) assert.equal(response.status, 401); assert.equal(await count(db), 0) })
   for (const role of ["operador", "cliente"]) await withApi(async (db) => { for (const response of await Promise.all(calls(true))) assert.equal(response.status, 403); assert.equal(await count(db), 0) }, role)
 })
@@ -132,6 +156,135 @@ test("generar a la vez desde dos pestañas deja un solo tarifario", async () => 
     const results = await Promise.all([1, 2, 3].map(async () => { const response = await r.auto.POST(request({ newVersion: false })); assert.ok(response.ok); return await response.json() as AutoTariffResponse }))
     assert.equal(new Set(results.map((item) => item.tariff.id)).size, 1)
     assert.equal(await count(db), 1)
+  })
+})
+
+const settingsOf = async (db: Database) => (await db.query<{ mode: string; active: string | null; version: number }>("select mode, active_tariff_version_id as active, row_version as version from public.correo_sim_settings")).rows[0]
+const statuses = async (db: Database) => (await db.query<{ status: string }>("select status from public.correo_sim_tariff_versions order by created_at")).rows.map((row) => row.status)
+
+test("generar y activar: genera, publica, elige como vigente y activa; repetir no duplica", async () => {
+  const r = await routes()
+  await withApi(async (db) => {
+    const preview = await json<AutoTariffPreview>(await r.auto.GET(request()))
+    assert.deepEqual([preview.settingsRowVersion, preview.active, preview.alreadyActive], [1, null, false])
+    const first = await json<ActivateAutoTariffResponse>(await r.activate.POST(request({ expectedSettingsRowVersion: 1 })))
+    assert.deepEqual([first.tariff.status, first.settings.mode, first.settings.activeTariffVersionId, first.replaced], ["published", "simulation", first.tariff.id, null])
+    // Reintento con los datos viejos (doble clic o respuesta perdida).
+    const again = await json<ActivateAutoTariffResponse>(await r.activate.POST(request({ expectedSettingsRowVersion: 1 })))
+    assert.deepEqual([again.tariff.id, again.settings.rowVersion], [first.tariff.id, first.settings.rowVersion])
+    assert.equal(await count(db), 1)
+    assert.equal((await json<AutoTariffPreview>(await r.auto.GET(request()))).alreadyActive, true)
+  })
+})
+
+test("generar y activar a la vez deja un solo tarifario vigente", async () => {
+  const r = await routes()
+  await withApi(async (db) => {
+    const all = await Promise.all(Array.from({ length: 4 }, () => r.activate.POST(request({ expectedSettingsRowVersion: 1 }))))
+    assert.deepEqual(all.map((response) => response.status), [200, 200, 200, 200])
+    assert.deepEqual(await statuses(db), ["published"])
+    assert.equal((await settingsOf(db)).version, 2)
+  })
+})
+
+test("generar y activar: si algo falla sigue la vigente anterior y el borrador se reutiliza", async () => {
+  const r = await routes()
+  await withApi(async (db) => {
+    const other = await json<TariffDetailResponse>(await r.tariffs.POST(request({ kind: "new", sourceId: null, metadata: { ...buildBaselineTariff().metadata, name: "Vigente anterior" }, document: buildBaselineTariff().document, idempotencyKey: "tariff-anterior" })), 201)
+    // Sin la marca de origen no es "el generado": es una tarifa cargada a mano.
+    await db.query("update public.correo_sim_tariff_versions set document = document - 'evidence', row_version = row_version + 1 where id = $1", [other.tariff.id])
+    await setStatus(db, other.tariff.id, other.tariff.rowVersion + 1, "published")
+    await setMode(db, "simulation", 1, other.tariff.id)
+    const before = await settingsOf(db)
+
+    const stale = await r.activate.POST(request({ expectedSettingsRowVersion: 1 }))
+    assert.equal(stale.status, 409)
+    const body = await stale.json() as { error: string; draft: { name: string; versionNumber: number } }
+    assert.match(body.error, /sigue como estaba/)
+    assert.equal(body.draft.versionNumber, 1)
+    assert.deepEqual(await settingsOf(db), before)
+    assert.deepEqual(await statuses(db), ["published", "draft"])
+
+    const preview = await json<AutoTariffPreview>(await r.auto.GET(request()))
+    assert.equal(preview.active?.name, "Vigente anterior")
+    const done = await json<ActivateAutoTariffResponse>(await r.activate.POST(request({ expectedSettingsRowVersion: preview.settingsRowVersion })))
+    assert.equal(done.replaced?.name, "Vigente anterior")
+    assert.deepEqual(await statuses(db), ["published", "published"], "la anterior sigue publicada y no se generó otra")
+  })
+})
+
+test("activación confirmada y falla al leer el detalle: responde que quedó activo, sin duplicar al repetir", async () => {
+  const r = await routes()
+  await withApi(async (db) => {
+    network.fault = (path, committed) => committed > 0 && path === "correo_sim_tariff_versions" ? Response.json({ code: "57014", message: "canceling statement" }, { status: 500 }) : undefined
+    const first = await json<ActivateAutoTariffResponse>(await r.activate.POST(request({ expectedSettingsRowVersion: 1 })))
+    assert.deepEqual([first.detailsPending, first.tariff.status, first.settings.mode, first.settings.activeTariffVersionId], [true, "published", "simulation", first.tariff.id])
+    assert.deepEqual(await settingsOf(db), { mode: "simulation", active: first.tariff.id, version: 2 })
+    network.fault = null
+    const again = await json<ActivateAutoTariffResponse>(await r.activate.POST(request({ expectedSettingsRowVersion: 1 })))
+    assert.deepEqual([again.tariff.id, again.detailsPending], [first.tariff.id, false])
+    assert.deepEqual(await statuses(db), ["published"])
+    assert.equal((await settingsOf(db)).version, 2)
+  })
+})
+
+test("activación confirmada pero la respuesta de la base se pierde: se comprueba y no se publica dos veces", async () => {
+  const r = await routes()
+  await withApi(async (db) => {
+    network.fault = (path, committed) => { if (path === "rpc/correo_sim_activate_tariff" && committed === 1) throw new TypeError("fetch failed") }
+    const result = await json<ActivateAutoTariffResponse>(await r.activate.POST(request({ expectedSettingsRowVersion: 1 })))
+    assert.deepEqual(await settingsOf(db), { mode: "simulation", active: result.tariff.id, version: 2 })
+    assert.deepEqual(await statuses(db), ["published"])
+  })
+})
+
+test("sin poder comprobar el resultado, no se afirma que falló ni que quedó activo", async () => {
+  const r = await routes()
+  await withApi(async (db) => {
+    network.fault = (path, committed) => { if (committed > 0 && path !== "profiles") throw new TypeError("fetch failed") }
+    const response = await r.activate.POST(request({ expectedSettingsRowVersion: 1 }))
+    assert.equal(response.status, 503)
+    const body = await response.json() as { error: string; uncertain: boolean }
+    assert.equal(body.uncertain, true)
+    assert.doesNotMatch(body.error, /sigue como estaba/)
+    assert.match(body.error, /No pudimos confirmar/)
+    network.fault = null
+    assert.equal((await json<AutoTariffPreview>(await r.auto.GET(request()))).alreadyActive, true)
+    assert.deepEqual(await statuses(db), ["published"])
+  })
+})
+
+test("embalajes: el catálogo se lee una sola vez por cálculo, con y sin cotización", async () => {
+  const r = await routes()
+  await withApi(async () => {
+    const active = await json<ActivateAutoTariffResponse>(await r.activate.POST(request({ expectedSettingsRowVersion: 1 })))
+    const calculate = async (tariffId: string | null) => {
+      network.reads = []
+      const data = await json<PackingResponse<ShippingBreakdown>>(await r.packing.POST(request({
+        items: [{ productId: 1, variantId: null, quantity: 2, simulationRule: null }], mode: "auto", boxId: null, extraProtectionCm: 0, manual: null, config: defaultPackingConfig(),
+        quote: tariffId && { tariffId, service: "paqar_clasico", deliveryMode: "home", destination: { postalCode: "2000", provinceCode: "S", locality: "Rosario" } },
+      })))
+      return { data, reads: network.reads.filter((path) => path === "productos").length }
+    }
+    const quoted = await calculate(active.tariff.id)
+    assert.equal(quoted.reads, 1)
+    const breakdown = quoted.data.logistics[quoted.data.plan.recommendedId!].breakdown
+    assert.ok(breakdown && breakdown.price.finalAmount > 0, "el desglose usa los precios del mismo catálogo")
+    assert.equal((await calculate(null)).reads, 1)
+  })
+})
+
+test("generar y activar valida la solicitud y avisa si falta la migración, sin perder nada", async () => {
+  const r = await routes()
+  await withApi(async (db) => {
+    for (const body of [{}, { expectedSettingsRowVersion: "1" }, { expectedSettingsRowVersion: 0 }]) assert.equal((await r.activate.POST(request(body))).status, 400)
+    assert.equal(await count(db), 0)
+    await db.exec("drop function public.correo_sim_activate_tariff(uuid, uuid, integer, integer)")
+    const response = await r.activate.POST(request({ expectedSettingsRowVersion: 1 }))
+    assert.equal(response.status, 503)
+    assert.match((await response.json() as { error: string }).error, /actualización de la base/)
+    assert.deepEqual(await settingsOf(db), { mode: "disabled", active: null, version: 1 })
+    assert.deepEqual(await statuses(db), ["draft"])
   })
 })
 
@@ -291,7 +444,7 @@ test("armado automático: producto → zona, escalón, importe y procedencia; si
     const { tariff } = await generate(r, 201)
     await setMode(db, "simulation", 1)
     const pack = async (postalCode: string, provinceCode: string, quantity = 1) => {
-      const data = await json<PackingResponse>(await r.packing.POST(request({
+      const data = await json<PackingResponse<ShippingBreakdown>>(await r.packing.POST(request({
         items: [{ productId: 1, variantId: null, quantity }], mode: "optimized", config: defaultPackingConfig(),
         quote: { tariffId: tariff.id, service: "paqar_clasico", deliveryMode: "home", destination: { postalCode, provinceCode, locality: null } },
       })))
@@ -308,10 +461,68 @@ test("armado automático: producto → zona, escalón, importe y procedencia; si
     assert.equal(carrierCostCents, tariff.document.rates.find((rate) => rate.id === detail!.rateId)!.baseCents)
     assert.match(evidence!.level, /observed|deduced/)
     assert.equal(logistics.experimental, true, "un borrador nunca se muestra como confirmado")
+    // Desglose calculado por el servidor, con el mismo importe y pesos de la cotización.
+    const breakdown = logistics.breakdown!
+    assert.deepEqual([breakdown.price.baseAmount, breakdown.price.markupPercent, breakdown.zone], [carrierCostCents! / 100, 1, "Zona 2"])
+    assert.deepEqual(breakdown.parcels.map((parcel) => [parcel.realWeightG, parcel.volumetricWeightG, parcel.billableWeightG]), [[chosen.packages[0].declared.weightG, billing.volumetricWeightG, billing.billableWeightG]])
+    assert.deepEqual(breakdown.weightRange, { minWeightG: detail!.minWeightG, maxWeightG: detail!.maxWeightG })
+    assert.match(breakdown.warnings.join(" "), /6000, provisional/)
     assert.ok((await pack("9410", "V")).logistics.quote!.carrierCostCents! > carrierCostCents!)
 
     const uncovered = (await pack("8300", "Q")).logistics.quote!
     assert.deepEqual([uncovered.status, uncovered.carrierCostCents], ["unavailable", null])
     assert.match(uncovered.message!, /^Cobertura pendiente/)
+  })
+})
+
+test("vista previa: Rosario y CABA con recargos de 0, 1, 5 y 10 %, bonificación y estados con solución", async () => {
+  const r = await routes()
+  const { POST } = await import("../../../app/api/admin/logistics/carriers/preview/route.ts")
+  const { DEFAULT_CARRIER_RULES } = await import("../../shipping/multicarrier/modalities.ts")
+  const { DEFAULT_LOCAL_SCHEDULE } = await import("../../shipping/local-delivery-schedule.ts")
+  type Preview = import("../../shipping/multicarrier/admin-types.ts").PreviewResponse
+  const KEY = "correo_argentino:clasico:domicilio"
+  const preview = async (provincia: string, localidad: string, cpDestino: string, rules: object = {}, quantity = 1) => json<Preview>(await POST(request({
+    items: [{ productId: 1, variantId: null, quantity }], destination: { provincia, localidad, cpDestino }, carriers: { beyonix: true, correo_argentino: true, andreani: false },
+    now: "2026-12-28T10:00", accreditedAt: null, payment: "mercadopago", schedule: DEFAULT_LOCAL_SCHEDULE, rules: { ...DEFAULT_CARRIER_RULES, correoArgentino: { preview: true, home: true, branch: false, ...rules } },
+  })))
+  const correo = (data: Preview) => data.carriers.find((item) => item.provider === "correo_argentino")!
+  await withApi(async (db) => {
+    assert.equal(correo(await preview("Santa Fe", "Rosario", "2000")).issue, "simulator_disabled")
+    await setMode(db, "simulation", 1)
+    assert.equal(correo(await preview("Santa Fe", "Rosario", "2000")).issue, "no_tariff")
+    const { tariff } = await json<ActivateAutoTariffResponse>(await r.activate.POST(request({ expectedSettingsRowVersion: 2 })))
+    const bases: Record<string, number> = {}
+    try {
+      for (const [markup, rosario, caba] of [[0, 9_040, 10_840], [1, 9_130, 10_950], [5, 9_490, 11_380], [10, 9_950, 11_930]]) {
+        store.markup = markup
+        for (const [province, locality, cp, expected] of [["Santa Fe", "Rosario", "2000", rosario], ["CABA", "Ciudad Autónoma de Buenos Aires", "1193", caba]] as const) {
+          const data = await preview(province, locality, cp)
+          const option = data.options.find((item) => item.key === KEY)!
+          const { price } = data.breakdowns[KEY]
+          bases[cp] = price.baseAmount
+          assert.deepEqual([option.finalPrice, price.finalAmount, price.markupPercent], [expected, expected, markup], `${cp} al ${markup} %`)
+          // Envío BEYONIX: sin recargo, sólo donde hay cobertura.
+          const local = data.breakdowns["beyonix:domicilio"]
+          if (cp === "2000") assert.deepEqual([local.price.markupPercent, local.price.markupAmount, local.price.finalAmount], [null, 0, 2500])
+          else assert.equal(local, undefined)
+        }
+      }
+      assert.deepEqual(bases, { 1193: 10_841, 2000: 9_041 })
+      store.markup = 5
+      store.shipping = { ...store.shipping, freeShippingMinAmount: 1 }
+      const { invalidateSiteSettingsCache } = await import("../../site-settings.ts")
+      invalidateSiteSettingsCache()
+      const partial = await preview("Santa Fe", "Rosario", "2000")
+      assert.deepEqual([partial.breakdowns[KEY].price.bonusAmount, partial.options.find((item) => item.key === KEY)!.finalPrice, partial.options.find((item) => item.key === KEY)!.previousPrice], [3000, 6_490, 9_490])
+    } finally {
+      store.markup = 1
+      store.shipping = { ...store.shipping, freeShippingMinAmount: 1_000_000 }
+    }
+    assert.equal(correo(await preview("Neuquén", "Neuquén", "8300")).issue, "no_coverage")
+    assert.equal(correo(await preview("Santa Fe", "Rosario", "2000", { home: false })).issue, "modality_unavailable")
+    assert.match(correo(await preview("Santa Fe", "Rosario", "2000", {}, 12)).issue!, /weight_out_of_range|multiple_parcels/)
+    assert.equal((await count(db)), 1, "la vista previa no escribe")
+    assert.equal(tariff.status, "published")
   })
 })

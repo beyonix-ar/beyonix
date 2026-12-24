@@ -1,11 +1,11 @@
 import "server-only"
 
-import type { AutoTariffResponse, AutoTariffPreview, EvidenceResponse, TariffDetailResponse } from "./api-types"
+import type { ActivateAutoTariffResponse, AutoTariffResponse, AutoTariffPreview, EvidenceResponse, TariffDetailResponse } from "./api-types"
 import { BASELINE_ID, buildBaselineTariff, missingValidations, sameTariffContent, withoutOutdatedNote } from "./baseline"
 import { applySuggestions, compareCase, evidenceCases, findRepeatedCase, reproduceCases, sameObservation, validationMetrics, type ObservedQuote } from "./evidence"
 import { argentinaToday, databaseErrorResponse, loadSettings, loadTariff, loadTariffs, mapTariffRow, NO_STORE, type SupabaseAdmin, type TariffDbRow } from "./server"
 import type { EvidenceCase, TariffDocument, TariffMetadata, TariffVersionRow } from "./types"
-import { analyzeTariffDocument, TARIFF_LIMITS } from "./validation"
+import { analyzeTariffDocument, hasBlockingIssues, TARIFF_LIMITS } from "./validation"
 
 /**
  * Tarifario automático y cotizaciones registradas. Usa las mismas RPC con
@@ -61,17 +61,24 @@ const existingView = (tariff: TariffVersionRow, document: TariffDocument): AutoT
   missingValidations: missingValidations(evidenceCases(tariff.document)).length,
 })
 
+const shortView = ({ id, name, versionNumber }: TariffVersionRow) => ({ id, name, versionNumber })
+
 export async function previewAutoTariff(admin: SupabaseAdmin): Promise<AutoTariffPreview> {
   const { metadata, document } = buildBaselineTariff()
   const [existing, settings] = await Promise.all([findGenerated(admin), loadSettings(admin)])
   const rows = reproduceCases(document)
   const validation = validationMetrics(document)
+  const current = existing && existingView(existing, document)
+  const active = settings.activeTariffVersionId ? await loadTariff(admin, settings.activeTariffVersionId) : null
   return {
     metadata, document, issues: analyzeTariffDocument(document, metadata, argentinaToday()),
     reproduction: { total: rows.length, exact: rows.filter((row) => row.differenceCents === 0).length },
     validation: { total: validation.count + validation.withoutEstimate, exact: validation.count - validation.overestimates - validation.underestimates },
-    existing: existing && existingView(existing, document),
+    existing: current,
     simulationEnabled: settings.mode === "simulation",
+    active: active && shortView(active),
+    alreadyActive: settings.mode === "simulation" && current !== null && current.id === active?.id && current.unchanged && current.missingValidations === 0,
+    settingsRowVersion: settings.rowVersion,
   }
 }
 
@@ -111,6 +118,82 @@ export async function generateAutoTariff(admin: SupabaseAdmin, actorId: string, 
   const recorded = evidenceCases(draft.document).filter((item) => !ids.has(item.id)).map((item): EvidenceCase => (item.role === "construction" ? { ...item, role: "validation" } : item))
   const updated = await updateDraft(admin, actorId, draft, metadata, { ...document, evidence: { ...document.evidence!, cases: [...base.filter((item) => item.role !== "validation" || !findRepeatedCase(recorded, item)), ...recorded] } })
   return updated.ok ? { ok: true, body: { ...detailOf(updated.tariff), created: true, validationsAdded: 0 } } : { ok: false, response: databaseErrorResponse(updated.error, "auto_tariff_update") }
+}
+
+/** Sin código de la base (se cortó la conexión) o cortada durante la operación: pudo haberse confirmado. */
+const isUncertain = ({ code }: { code?: string }) => !code || /^(08|57P|PGRST00)/.test(code)
+
+/** No se sabe si se confirmó. No se afirma ninguna de las dos cosas; repetir no duplica nada. */
+const uncertainResult = (): { ok: false; response: Response } => ({ ok: false, response: Response.json({
+  error: "No pudimos confirmar si el tarifario quedó activo. Volvé a abrir esta ventana para ver el estado: repetir la operación no crea duplicados.", uncertain: true,
+}, { status: 503, headers: NO_STORE }) })
+
+/**
+ * Genera (o reutiliza) el tarifario de la vista previa, lo valida y, en una
+ * única transacción de la base, lo publica, lo elige como vigente y activa el
+ * simulador administrativo. Repetirlo no duplica. Si falla, la configuración
+ * anterior sigue vigente y el borrador queda guardado para el reintento.
+ */
+export async function activateAutoTariff(admin: SupabaseAdmin, actorId: string, expectedSettingsRowVersion: number): Promise<Outcome<ActivateAutoTariffResponse>> {
+  const before = await loadSettings(admin)
+  let last: Outcome<AutoTariffResponse> | null = null
+  // La base no respondió a una activación: la operación es idempotente, así que
+  // se repite una vez para conocer el resultado. Hasta saberlo no se dice que falló.
+  let uncertain = false
+  for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
+    try {
+      last = await generateAutoTariff(admin, actorId, true)
+    } catch (error) {
+      if (uncertain) return uncertainResult()
+      throw error
+    }
+    if (!last.ok) {
+      // Otra solicitud está escribiendo el mismo borrador: se relee y se usa ese.
+      if (last.response.status === 409) continue
+      return uncertain ? uncertainResult() : last
+    }
+    const { tariff, issues } = last.body
+    if (tariff.notes === IN_PROGRESS) continue
+    const draft = shortView(tariff)
+    const keep = (status: number, error: string): Outcome<never> => uncertain ? uncertainResult() : ({ ok: false, response: Response.json({ error: `${error} El simulador sigue como estaba y el tarifario generado quedó guardado.`, draft }, { status, headers: NO_STORE }) })
+    if (hasBlockingIssues(issues)) return keep(422, "El tarifario tiene errores y no puede activarse.")
+
+    const { data, error } = await admin.rpc("correo_sim_activate_tariff", {
+      p_actor_id: actorId, p_tariff_id: tariff.id, p_expected_tariff_row_version: tariff.rowVersion, p_expected_settings_row_version: expectedSettingsRowVersion,
+    })
+    if (error) {
+      if (isUncertain(error)) {
+        if (uncertain) return uncertainResult()
+        uncertain = true
+        continue
+      }
+      if (error.code === "PGRST202" || error.code === "42883" || /correo_sim_activate_tariff.*does not exist/.test(error.message)) return keep(503, "Falta aplicar una actualización de la base para activarlo en un paso.")
+      if (/CORREO_SIM_VERSION_CONFLICT/.test(error.message)) {
+        // Si lo que cambió fue el borrador (otra solicitud igual), se vuelve a leer.
+        if ((await loadSettings(admin)).rowVersion === expectedSettingsRowVersion) continue
+        return keep(409, "Otra persona cambió la configuración del simulador. Revisala y confirmá de nuevo.")
+      }
+      const { status } = databaseErrorResponse(error, "auto_tariff_activate")
+      return keep(status, "No se pudo activar el tarifario.")
+    }
+    const settings = data as { mode: ActivateAutoTariffResponse["settings"]["mode"]; active_tariff_version_id: string | null; row_version: number }
+    // Desde acá la activación está confirmada: que falle una lectura no la deshace.
+    const [current, previous] = await Promise.allSettled([
+      loadTariff(admin, tariff.id),
+      before.activeTariffVersionId && before.activeTariffVersionId !== tariff.id ? loadTariff(admin, before.activeTariffVersionId) : null,
+    ])
+    const detail = current.status === "fulfilled" ? current.value : null
+    const replaced = previous.status === "fulfilled" ? previous.value : null
+    const detailsPending = detail === null || previous.status === "rejected"
+    if (detailsPending) console.warn("CORREO_SIM_ACTIVATED_DETAILS_PENDING", { tariffId: tariff.id })
+    return { ok: true, body: {
+      ...last.body, ...detailOf(detail ?? { ...tariff, status: "published" }),
+      settings: { mode: settings.mode, activeTariffVersionId: settings.active_tariff_version_id, rowVersion: settings.row_version },
+      replaced: replaced && shortView(replaced),
+      detailsPending,
+    } }
+  }
+  return last && !last.ok ? last : failure(409, "Otra persona está generando el mismo tarifario. Esperá unos segundos y probá de nuevo.")
 }
 
 // ---------------------------------------------------------------------------

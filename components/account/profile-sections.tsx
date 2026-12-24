@@ -26,6 +26,7 @@ import { InputField, ReadOnlyField, TextareaField } from "@/components/account/a
 import { ArgentinaPhoneInput } from "@/components/phone/argentina-phone-input"
 import { PasswordRequirements } from "@/components/password-requirements"
 import { GeographicSelect } from "@/components/checkout/geographic-select"
+import { PostalCodeMessages, PostalCodeSuggestions } from "@/components/checkout/postal-code-assist"
 import { useTerritorialSelector } from "@/hooks/use-territorial-selector"
 import { supabase } from "@/lib/supabase/client"
 import { getPasswordUpdateErrorMessage } from "@/lib/auth/password-update-messages"
@@ -350,6 +351,7 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
     locality: uppercaseAccountText(nonEmptyAccountText(user?.city) ?? ""),
     postalCode: user?.postalCode ?? "",
   })
+  const postalCodeAnchorRef = useRef<HTMLDivElement>(null)
   const [street, setStreet] = useState(
     uppercaseAccountText(nonEmptyAccountText(user?.street) ?? "")
   )
@@ -369,6 +371,9 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
   )
   const [avatarUrl, setAvatarUrl] = useState(user?.avatarUrl ?? "")
   const [saved, setSaved] = useState(false)
+  const [saving, setSaving] = useState(false)
+  // Gate síncrono: `saving` recién deshabilita el botón en el próximo render.
+  const savingRef = useRef(false)
   const [profileError, setProfileError] = useState("")
   // Tras el primer intento de guardar, los errores por campo se recalculan
   // con cada cambio: desaparecen apenas el campo queda bien.
@@ -388,7 +393,7 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
     apartment,
     territorial.locality,
     references,
-  ].join("|")
+  ].map((value) => uppercaseAccountText(value.trim())).join("|")
   const savedSignatureRef = useRef("")
 
   useEffect(() => {
@@ -433,8 +438,16 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
     ? validateEditableProfileFields(profileValues)
     : {}
 
-  const handleSave = async (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault()
+    if (savingRef.current) return
+    // Segundo clic de la misma intención: ya está guardado y nada cambió.
+    if (savedSignatureRef.current === formSignature) {
+      setSaved(true)
+      return
+    }
+    const form = e.currentTarget
+    if (territorial.resumeAfterPostalLookup(() => form.requestSubmit())) return
     setProfileError("")
     setProfileSaveAttempted(true)
     const normalizedDni = canEditDni ? normalizeDni(dni) : storedDni
@@ -449,6 +462,8 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
       return
     }
 
+    savingRef.current = true
+    setSaving(true)
     try {
       const normalizedProvince = uppercaseAccountText(territorial.province.trim())
       const normalizedStreet = uppercaseAccountText(street.trim())
@@ -469,18 +484,7 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
         postalCode: normalizedPostalCode,
         references: normalizedReferences,
       })
-      savedSignatureRef.current = [
-        phone,
-        normalizedDni,
-        normalizedProvince,
-        normalizedPostalCode,
-        normalizedStreet,
-        streetNumber,
-        normalizedFloor,
-        normalizedApartment,
-        normalizedLocality,
-        normalizedReferences,
-      ].join("|")
+      savedSignatureRef.current = formSignature
       setSaved(true)
     } catch (error) {
       setProfileError(
@@ -488,6 +492,9 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
           ? error.message
           : "No hemos podido guardar tus datos. Inténtalo de nuevo."
       )
+    } finally {
+      savingRef.current = false
+      setSaving(false)
     }
   }
 
@@ -660,7 +667,32 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
               <InputField id={PROFILE_FIELD_INPUT_IDS.numero} className="md:col-span-2 xl:col-span-2" label="Número" type="text" value={streetNumber} onChange={setStreetNumber} placeholder="1234" icon={Hash} inputMode="numeric" error={profileFieldErrors.numero} />
               <InputField id={PROFILE_FIELD_INPUT_IDS.piso} className="md:col-span-2 xl:col-span-2" label="Piso opcional" type="text" value={floor} onChange={(value) => setFloor(uppercaseAccountText(value))} placeholder="3 o PB" icon={Hash} error={profileFieldErrors.piso} />
               <InputField id={PROFILE_FIELD_INPUT_IDS.departamento} className="md:col-span-2 xl:col-span-3" label="Departamento opcional" type="text" value={apartment} onChange={(value) => setApartment(uppercaseAccountText(value))} placeholder="B" icon={Hash} error={profileFieldErrors.departamento} />
-              <div className="grid gap-2.5 md:col-span-6 md:grid-cols-[1fr_1.8fr_0.7fr] xl:col-span-12">
+              <div className="grid items-start gap-2.5 md:col-span-6 md:grid-cols-[0.8fr_1fr_1.6fr] xl:col-span-12">
+              <div className="min-w-0">
+                <div ref={postalCodeAnchorRef}>
+                  <InputField
+                    id={PROFILE_FIELD_INPUT_IDS.postalCode}
+                    label="Código postal"
+                    type="tel"
+                    value={territorial.postalCode}
+                    onChange={territorial.handlePostalCodeChange}
+                    placeholder="2000"
+                    icon={Hash}
+                    inputMode="numeric"
+                    error={profileFieldErrors.postalCode}
+                    rightElement={<PostalCodeSuggestions id={PROFILE_FIELD_INPUT_IDS.postalCode} anchorRef={postalCodeAnchorRef} value={territorial.postalCode} codes={territorial.postalCodeOptions} loading={territorial.postalCodesLoading} onSelect={territorial.handlePostalCodeSelect} />}
+                  />
+                </div>
+                <PostalCodeMessages
+                  tone="account"
+                  state={territorial.postalAssist}
+                  current={{ province: territorial.province, locality: territorial.locality }}
+                  onChoose={territorial.choosePostalDestination}
+                  loadError={territorial.postalCodeLoadError}
+                  onRetry={territorial.retryPostalCodes}
+                  noCodes={territorial.noPostalCodes}
+                />
+              </div>
               <div className="min-w-0 space-y-1">
                 <label className="block text-11px font-semibold uppercase tracking-widest text-[var(--account-text-muted)]">
                   Provincia
@@ -746,96 +778,6 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
                   </>
                 )}
               </div>
-
-              <div className="min-w-0 space-y-1">
-                {territorial.cpEntryIsManual ? (
-                  <InputField
-                    id={PROFILE_FIELD_INPUT_IDS.postalCode}
-                    label="Código postal"
-                    type="tel"
-                    value={territorial.postalCode}
-                    onChange={territorial.handlePostalCodeChange}
-                    placeholder="2000"
-                    icon={Hash}
-                    inputMode="numeric"
-                    error={profileFieldErrors.postalCode}
-                  />
-                ) : (
-                  <>
-                    <label className="block text-11px font-semibold uppercase tracking-widest text-[var(--account-text-muted)]">
-                      Código postal
-                    </label>
-                    <GeographicSelect
-                      id={PROFILE_FIELD_INPUT_IDS.postalCode}
-                      invalid={Boolean(profileFieldErrors.postalCode)}
-                      describedBy={profileFieldErrors.postalCode ? "mis-datos-cp-error" : undefined}
-                      value={territorial.postalCode}
-                      options={territorial.postalCodeOptions}
-                      onChange={territorial.handlePostalCodeChange}
-                      placeholder={
-                        territorial.postalCodeLoadError
-                          ? "No disponible"
-                          : territorial.showManualPostalCodeOption
-                            ? "Sin códigos disponibles"
-                            : "Seleccioná"
-                      }
-                      loading={territorial.postalCodesLoading}
-                      loadingLabel="Cargando códigos postales…"
-                      disabled={
-                        !territorial.locality ||
-                        territorial.postalCodesLoading ||
-                        territorial.postalCodeOptions.length === 0
-                      }
-                      locked={territorial.postalCodeOptions.length === 1}
-                      compact
-                      errorMessage={territorial.postalCodeLoadError}
-                      ariaLabel="Seleccionar código postal"
-                    />
-                    {profileFieldErrors.postalCode && (
-                      <p id="mis-datos-cp-error" className="text-xs text-[var(--account-danger-text)]">
-                        {profileFieldErrors.postalCode}
-                      </p>
-                    )}
-                    {territorial.postalCodeLoadError && (
-                      <div className="space-y-0.5">
-                        <p className="text-11px font-semibold text-[var(--account-danger-text)]">
-                          {territorial.postalCodeLoadError}
-                        </p>
-                        <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                          <button
-                            type="button"
-                            onClick={territorial.retryPostalCodes}
-                            className="cursor-pointer text-11px font-semibold text-[var(--account-accent-soft)] transition-colors hover:text-[var(--account-text-primary)]"
-                          >
-                            Reintentar
-                          </button>
-                          <button
-                            type="button"
-                            onClick={territorial.enableManualPostalCode}
-                            className="cursor-pointer text-11px font-semibold text-[var(--account-accent-soft)] transition-colors hover:text-[var(--account-text-primary)]"
-                          >
-                            Ingresar manualmente
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                    {territorial.showManualPostalCodeOption && (
-                      <div className="space-y-0.5">
-                        <p className="text-11px leading-4 text-[var(--account-text-muted)]">
-                          No encontramos códigos postales para esta localidad.
-                        </p>
-                        <button
-                          type="button"
-                          onClick={territorial.enableManualPostalCode}
-                          className="cursor-pointer text-11px font-semibold text-[var(--account-accent-soft)] transition-colors hover:text-[var(--account-text-primary)]"
-                        >
-                          Ingresar código postal manualmente
-                        </button>
-                      </div>
-                    )}
-                  </>
-                )}
-              </div>
               </div>
 
               <TextareaField
@@ -863,6 +805,7 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
               type="submit"
               aria-label="Guardar cambios"
               size="lg"
+              disabled={saving}
               className={
                 saved
                   ? "w-full border-[var(--account-success-border)] bg-[var(--account-success-bg)] text-[var(--account-success-text)] hover:bg-[var(--account-success-bg)] sm:w-auto sm:min-w-[220px]"
@@ -874,6 +817,8 @@ export function MisDatos({ onBack }: { onBack: () => void }) {
                   <Check className="size-4" />
                   Guardado
                 </>
+              ) : saving ? (
+                "Guardando…"
               ) : (
                 "Guardar cambios"
               )}

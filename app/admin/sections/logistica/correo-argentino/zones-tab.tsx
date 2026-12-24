@@ -4,6 +4,7 @@ import { useMemo, useState } from "react"
 import { LayoutGrid, Plus, Search, Trash2 } from "lucide-react"
 
 import { adminControlClassName, AdminButton, AdminSection, AdminSelect } from "@/app/admin/components/admin-controls"
+import { useConfirmDialog } from "@/app/admin/components/confirm-dialog"
 import { CORREO_ARGENTINO_PROVINCE_CODES } from "@/lib/correo-argentino/provinces"
 import {
   CORREO_SIM_DELIVERY_MODE_LABELS,
@@ -49,6 +50,7 @@ export function ZonesTab({ editor }: { editor: TariffEditor }) {
   const [form, setForm] = useState<RuleForm>(EMPTY_FORM)
   const [formError, setFormError] = useState("")
   const [lookup, setLookup] = useState({ provinceCode: "C", postalCode: "", locality: "" })
+  const [confirmDialog, ask] = useConfirmDialog()
   const document = editor.document
   const readOnly = editor.readOnly
 
@@ -74,8 +76,13 @@ export function ZonesTab({ editor }: { editor: TariffEditor }) {
   const addOrientativeZones = () => setZones(() => [1, 2, 3, 4].map((n) => ({ code: `Z${n}`, name: `Zona ${n}`, description: "Orientativa: asignale provincias, localidades o códigos postales verificados." })))
   const removeZone = (code: string) => {
     const used = document.rates.some((rate) => rate.zoneCode === code) || document.geoRules.some((rule) => rule.zoneCode === code)
-    if (used && !window.confirm("La zona tiene tarifas o reglas asociadas, que quedarán inválidas. ¿Eliminarla igual?")) return
-    setZones((current) => current.filter((zone) => zone.code !== code))
+    const remove = () => setZones((current) => current.filter((zone) => zone.code !== code))
+    if (!used) return remove()
+    ask({
+      title: "Eliminar zona", confirmLabel: "Eliminar zona", tone: "destructive",
+      description: "Tiene tarifas o reglas asociadas, que van a quedar inválidas hasta que las corrijas. Se aplica al guardar el borrador.",
+      action: remove,
+    })
   }
 
   const addRule = () => {
@@ -110,6 +117,7 @@ export function ZonesTab({ editor }: { editor: TariffEditor }) {
 
   return (
     <>
+      {confirmDialog}
       <DraftBar editor={editor} />
       <AdminSection title="Zonas" eyebrow="Zonificación" compact description="No hay mapas tarifarios precargados: cada zona cubre sólo lo que le asignes con reglas.">
         {zones.length === 0 ? (

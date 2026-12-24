@@ -1,10 +1,13 @@
 import { NextResponse } from "next/server"
 
+import { checkCheckoutDestination } from "@/lib/andreani/checkout-destinations"
 import { normalizeUsername } from "@/lib/auth/username"
 import { normalizeArgentineNationalPhone } from "@/lib/validation/phone-ar"
 import { createAdminClient } from "@/lib/supabase/admin"
 import {
+  normalizeArgentineLocationKey,
   normalizeArgentinePostalCode,
+  normalizeArgentineProvinceKey,
   normalizeDni,
   validateApartment,
   validateDni,
@@ -63,6 +66,21 @@ function validateProfilePatch(body: Record<string, unknown>) {
   }
 
   return null
+}
+
+/**
+ * El domicilio que quedaría guardado, sólo si cambia: provincia, localidad y
+ * código postal pueden llegar por separado y se completan con lo guardado. Uno
+ * anterior que no se toca no se vuelve a juzgar al editar otros datos.
+ */
+function changedDestination(body: Record<string, unknown>, profile: Record<string, unknown> | null) {
+  const next = (key: string, column: string) => optionalText(body[key]) ?? optionalText(profile?.[column]) ?? ""
+  const destination = { province: next("province", "provincia"), locality: next("city", "localidad"), postalCode: normalizeArgentinePostalCode(next("postalCode", "codigo_postal")) }
+  const unchanged =
+    normalizeArgentineProvinceKey(destination.province) === normalizeArgentineProvinceKey(optionalText(profile?.provincia) ?? "") &&
+    normalizeArgentineLocationKey(destination.locality) === normalizeArgentineLocationKey(optionalText(profile?.localidad) ?? "") &&
+    destination.postalCode === normalizeArgentinePostalCode(optionalText(profile?.codigo_postal) ?? "")
+  return unchanged ? null : destination
 }
 
 function isMissingDniColumnError(error: { message?: string; details?: string; code?: string }) {
@@ -187,6 +205,12 @@ export async function PATCH(request: Request) {
       { error: "No se pudo cargar el perfil actual." },
       { status: 500 },
     )
+  }
+
+  const destination = changedDestination(body, currentProfile)
+  const destinationCheck = destination ? await checkCheckoutDestination(destination) : null
+  if (destinationCheck?.status === "conflict") {
+    return NextResponse.json({ field: "postalCode", error: destinationCheck.message }, { status: 400 })
   }
 
   const payload: Record<string, unknown> = {}

@@ -8,6 +8,7 @@ import {
   loadTariffs,
   NO_STORE,
 } from "@/lib/correo-argentino/simulator/server"
+import { reproduceCases, validationMetrics } from "@/lib/correo-argentino/simulator/evidence"
 import { analyzeTariffDocument } from "@/lib/correo-argentino/simulator/validation"
 
 export const runtime = "nodejs"
@@ -31,6 +32,7 @@ export async function GET(request: Request) {
 
     const summaries: TariffSummary[] = tariffs.map((tariff) => {
       const issues = analyzeTariffDocument(tariff.document, tariff, today)
+      const validation = validationMetrics(tariff.document)
       return {
         id: tariff.id,
         familyId: tariff.familyId,
@@ -48,6 +50,10 @@ export async function GET(request: Request) {
         errors: issues.filter((issue) => issue.level === "error").length,
         warnings: issues.filter((issue) => issue.level === "warning").length,
         automatic: tariff.document.evidence?.baseline != null,
+        evidence: {
+          observations: reproduceCases(tariff.document).length,
+          validations: validation.count + validation.withoutEstimate, exactValidations: validation.exact,
+        },
         postalCodes: tariff.document.geoRules.flatMap((rule) => (rule.kind === "postal_code" && rule.postalCode && rule.provinceCode ? [{ postalCode: rule.postalCode, provinceCode: rule.provinceCode }] : [])),
       }
     })
@@ -55,11 +61,11 @@ export async function GET(request: Request) {
     const { metrics } = observations.data as ObservationsQueryRpc
 
     const warnings: string[] = []
-    if (settings.mode === "disabled") warnings.push("El simulador está desactivado: activalo en Configuración para cotizar y guardar simulaciones.")
+    if (settings.mode === "disabled") warnings.push("El simulador está desactivado: activalo para cotizar y guardar simulaciones.")
     const active = summaries.find((tariff) => tariff.id === settings.activeTariffVersionId)
     if (!active) {
       warnings.push(tariffs.length === 0
-        ? "Todavía no hay tarifas cargadas. Creá una en la pestaña Tarifas."
+        ? "Todavía no hay tarifas cargadas. Generá una en Tarifas."
         : "No hay una tarifa vigente seleccionada para el simulador.")
     } else {
       if (active.errors > 0) warnings.push(`La tarifa vigente tiene ${active.errors} error(es) de configuración.`)

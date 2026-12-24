@@ -3,7 +3,9 @@
 import { useEffect, useMemo, useRef, useState } from "react"
 import { Eye, LoaderCircle, Plus, Search, Trash2 } from "lucide-react"
 
+import { PostalCodeMessages } from "@/components/checkout/postal-code-assist"
 import { ProvinceSelect } from "@/components/province-select"
+import { postalAddressKey, usePostalCodeAssist } from "@/hooks/use-postal-code-assist"
 import {
   CLASS_C_RECEIVER_VAT_CONDITIONS,
   CONSUMER_FINAL_IDENTIFICATION_THRESHOLD,
@@ -165,6 +167,13 @@ export function ManualInvoiceEditor({
     setter(value)
     setDirty(true)
   }
+  // El domicilio con el que ya estaba guardado el borrador no se vuelve a comprobar.
+  const [initialAddressKey] = useState(() => postalAddressKey({ province, locality, postalCode }))
+  const postalAssist = usePostalCodeAssist({
+    read: () => ({ province, locality, postalCode }),
+    trusted: (address) => postalAddressKey(address) === initialAddressKey,
+    apply: (destination) => { setProvince(destination.province); setLocality(destination.locality); setDirty(true) },
+  })
 
   useEffect(() => {
     if (saleMode !== "new_sale" || catalog) return
@@ -292,8 +301,9 @@ export function ManualInvoiceEditor({
     return ""
   }
 
-  const save = async () => {
+  const save = async (button: HTMLButtonElement) => {
     if (saving || inFlight.current) return
+    if (includeAddress && postalAssist.resumeAfterLookup(() => button.click())) return
     const problem = validationError()
     if (problem) { setError(problem); return }
     inFlight.current = true
@@ -386,7 +396,7 @@ export function ManualInvoiceEditor({
           </div>
           <div className="flex flex-wrap justify-end gap-2">
             <AdminSecondaryButton onClick={onClose} disabled={saving || emitting}>Cerrar</AdminSecondaryButton>
-            <AdminSecondaryButton onClick={() => void save()} disabled={saving || emitting || (!!saved && !dirty)}>
+            <AdminSecondaryButton onClick={({ currentTarget }) => void save(currentTarget)} disabled={saving || emitting || (!!saved && !dirty)}>
               {saving && <LoaderCircle className="size-4 animate-spin" />}
               {saved ? "Guardar cambios" : "Guardar borrador"}
             </AdminSecondaryButton>
@@ -474,12 +484,15 @@ export function ManualInvoiceEditor({
               <AdminFormField label="Número"><AdminTextInput placeholder="" title="Número" maxLength={20} value={streetNumber} onChange={touch(setStreetNumber)} /></AdminFormField>
               <AdminFormField label="Piso"><AdminTextInput placeholder="" title="Piso" maxLength={20} value={floor} onChange={touch(setFloor)} /></AdminFormField>
               <AdminFormField label="Dpto."><AdminTextInput placeholder="" title="Departamento" maxLength={20} value={apartment} onChange={touch(setApartment)} /></AdminFormField>
-              <AdminFormField label="Localidad" className="md:col-span-2"><AdminTextInput placeholder="" title="Localidad" maxLength={120} value={locality} onChange={touch(setLocality)} /></AdminFormField>
+              <div>
+                <AdminFormField label="Código postal"><AdminTextInput placeholder="" title="Código postal" maxLength={12} value={postalCode} onChange={touch((value: string) => { setPostalCode(value); postalAssist.typed(value) })} /></AdminFormField>
+              </div>
               <div className="md:col-span-3">
                 <span className="mb-2 block text-11px font-black uppercase tracking-widest text-white/48">Provincia</span>
-                <ProvinceSelect compact value={province} onChange={touch(setProvince)} />
+                <ProvinceSelect compact value={province} onChange={touch((value: string) => { setProvince(value); postalAssist.reset() })} />
               </div>
-              <AdminFormField label="Código postal"><AdminTextInput placeholder="" title="Código postal" maxLength={12} value={postalCode} onChange={touch(setPostalCode)} /></AdminFormField>
+              <AdminFormField label="Localidad" className="md:col-span-2"><AdminTextInput placeholder="" title="Localidad" maxLength={120} value={locality} onChange={touch((value: string) => { setLocality(value); postalAssist.reset() })} /></AdminFormField>
+              <div className="md:col-span-6"><PostalCodeMessages tone="admin" state={postalAssist.state} current={{ province, locality }} onChoose={postalAssist.choose} /></div>
             </div>
           )}
         </section>

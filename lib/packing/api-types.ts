@@ -9,6 +9,8 @@ export interface AlternativeQuote {
   zoneName: string | null
   eta: { minDays: number | null; maxDays: number | null } | null
   message: string | null
+  /** Por qué no hay importe; null si lo hay. */
+  issue?: "no_coverage" | "weight_out_of_range" | "invalid_tariff" | "multiple_parcels" | "product_data" | "packaging" | null
   /** Cómo se llegó al importe. */
   detail?: { rateId: string; minWeightG: number; maxWeightG: number } | null
   /** Respaldo del importe en cotizaciones reales; null si la tarifa no registra ninguna. */
@@ -16,7 +18,8 @@ export interface AlternativeQuote {
 }
 export interface PackageBilling { volumetricWeightG: number; billableWeightG: number }
 
-export interface AlternativeLogistics {
+/** `Breakdown` lo define quien cotiza: el motor de armado no conoce los precios de venta. */
+export interface AlternativeLogistics<Breakdown = never> {
   /** true: no usar el costo ni las medidas para vender o despachar sin revisión. */
   experimental: boolean
   shipment: PhysicalShipment
@@ -24,11 +27,13 @@ export interface AlternativeLogistics {
   /** Por paquete; null si la tarifa no tiene divisor volumétrico configurado. */
   billing: PackageBilling[] | null
   quote: AlternativeQuote | null
+  /** De la tarifa a lo que pagaría el cliente; null si no hay importe o no se pudo leer la configuración de envíos. */
+  breakdown?: Breakdown | null
 }
 
-export interface PackingResponse {
+export interface PackingResponse<Breakdown = never> {
   plan: PackingPlan
-  logistics: Record<string, AlternativeLogistics>
+  logistics: Record<string, AlternativeLogistics<Breakdown>>
   /** Por qué no hay costo (sin tarifa, simulador desactivado, falta destino…). */
   quoteNotice: PackingNotice | null
 }

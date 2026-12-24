@@ -78,6 +78,8 @@ test("cambios pendientes: pestañas, teclado, versión, navegación, guardado fa
   const byText = <T extends Element>(selector: string, text: string | RegExp) =>
     [...document.querySelectorAll<T>(selector)].find((node) => (typeof text === "string" ? node.textContent?.trim() === text : text.test(node.textContent ?? "")))
   const tab = (label: string) => byText<HTMLButtonElement>("[role=tab]", label)!
+  const advanced = (label: string) => byText<HTMLButtonElement>("nav[aria-label='Configuración avanzada'] button", label)!
+  const selectedSection = () => document.querySelector("nav[aria-label='Configuración avanzada'] [aria-current=page]")?.textContent?.trim()
   const selectedTab = () => document.querySelector("[role=tab][aria-selected=true]")?.textContent?.trim()
   const dialog = () => document.querySelector("[role=dialog]")
   const dialogButton = (label: string) => byText<HTMLButtonElement>("[role=dialog] button", label)!
@@ -119,10 +121,11 @@ test("cambios pendientes: pestañas, teclado, versión, navegación, guardado fa
     // 2. Edición en Tarifas, Zonas y Embalaje (mismo borrador): moverse entre ellas no pregunta.
     await type(inputByLabel("Nombre"), "Tarifa A — Ñandú")
     assert.match(document.body.textContent ?? "", /cambios sin guardar/)
-    await click(tab("Zonas geográficas"))
+    await click(tab("Configuración avanzada"))
+    assert.equal(selectedSection(), "Zonas geográficas")
     assert.equal(dialog(), null, "Zonas edita el mismo borrador: no se pierde nada")
     await click(byText<HTMLButtonElement>("button", "Agregar zona")!)
-    await click(tab("Embalaje y parámetros"))
+    await click(advanced("Embalaje y parámetros"))
     assert.equal(dialog(), null)
     await type(inputByLabel("Divisor volumétrico"), "4000")
     assert.equal(beforeUnloadBlocked(), true, "recarga o cierre con cambios: aviso del navegador")
@@ -131,18 +134,23 @@ test("cambios pendientes: pestañas, teclado, versión, navegación, guardado fa
     await click(tab("Resumen"))
     assert.ok(dialog(), "diálogo de cambios pendientes")
     assert.equal(document.querySelectorAll("[role=dialog]").length, 1, "sin confirmaciones duplicadas")
-    assert.equal(selectedTab(), "Embalaje y parámetros")
+    assert.equal(selectedSection(), "Embalaje y parámetros")
     await click(dialogButton("Cancelar"))
     assert.equal(dialog(), null)
-    assert.equal(selectedTab(), "Embalaje y parámetros")
+    assert.equal(selectedSection(), "Embalaje y parámetros")
     assert.equal(inputByLabel("Divisor volumétrico").value, "4000", "restauración del estado tras cancelar")
 
     // 4. Teclado: la flecha también pasa por la protección.
-    const active = tab("Embalaje y parámetros")
+    const active = tab("Configuración avanzada")
     await act(async () => { active.dispatchEvent(new dom.window.KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true })) })
     await settle()
     assert.ok(dialog(), "cambio de pestaña por teclado protegido")
-    assert.equal(selectedTab(), "Embalaje y parámetros")
+    assert.equal(selectedSection(), "Embalaje y parámetros")
+    await click(dialogButton("Cancelar"))
+
+    // Cambiar a una subsección que no edita el borrador también está protegido.
+    await click(advanced("Integración"))
+    assert.ok(dialog(), "subsección ajena al borrador protegida")
     await click(dialogButton("Cancelar"))
 
     // 5. Guardado fallido: no se abandona, no se pierden datos, se muestra el motivo y se puede reintentar.
@@ -152,7 +160,7 @@ test("cambios pendientes: pestañas, teclado, versión, navegación, guardado fa
     await settle(60)
     assert.ok(dialog(), "el diálogo sigue abierto")
     assert.match(dialog()!.textContent ?? "", /No se pudo guardar/)
-    assert.equal(selectedTab(), "Embalaje y parámetros")
+    assert.equal(selectedSection(), "Embalaje y parámetros")
     assert.equal(patches.length, 0)
 
     // 6. Reintento exitoso: un solo PATCH con los cambios de los tres apartados y recién ahí cambia de pestaña.
@@ -190,12 +198,14 @@ test("cambios pendientes: pestañas, teclado, versión, navegación, guardado fa
     await click(dialogButton("Descartar cambios"))
     assert.deepEqual(pushes, ["/admin/logistica"])
 
-    // 9. Configuración: su propio estado pendiente; sin cambios no pregunta.
-    await click(tab("Configuración"))
+    // 9. Integración: su propio estado pendiente; sin cambios no pregunta.
+    await click(tab("Configuración avanzada"))
+    await click(advanced("Integración"))
     assert.equal(dialog(), null)
     await click(tab("Resumen"))
     assert.equal(dialog(), null, "formulario sin cambios: sin advertencia")
-    await click(tab("Configuración"))
+    await click(tab("Configuración avanzada"))
+    assert.equal(selectedSection(), "Integración", "vuelve a la última subsección")
     await click(byText<HTMLButtonElement>("[role=radio]", /^Simulación/)!)
     await click(tab("Resumen"))
     assert.ok(dialog())
@@ -208,7 +218,8 @@ test("cambios pendientes: pestañas, teclado, versión, navegación, guardado fa
     assert.equal((settingsPuts[0] as { mode: string }).mode, "simulation")
 
     // Los modos bloqueados siguen sin poder elegirse.
-    await click(tab("Configuración"))
+    await click(tab("Configuración avanzada"))
+    assert.equal(selectedSection(), "Integración", "vuelve a la última subsección")
     for (const locked of [/^Manual/, /^API/]) {
       const radio = byText<HTMLButtonElement>("[role=radio]", locked)!
       assert.equal(radio.disabled, true)

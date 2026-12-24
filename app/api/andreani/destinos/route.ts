@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server"
 
 import {
+  getCheckoutDestinationsByPostalCode,
   getCheckoutPostalCodes,
   getCheckoutProvinceLocalities,
 } from "@/lib/andreani/checkout-destinations"
@@ -27,6 +28,15 @@ export async function GET(request: Request) {
     const params = new URL(request.url).searchParams
     const province = params.get("provincia") ?? ""
     const locality = params.get("localidad")?.trim()
+    const postalCode = params.get("cp")
+
+    if (postalCode !== null) {
+      const lookup = await getCheckoutDestinationsByPostalCode(postalCode.trim())
+      return NextResponse.json(
+        { ok: true, ...lookup },
+        { headers: TERRITORIAL_CACHE_HEADERS },
+      )
+    }
 
     if (locality) {
       const result = await getCheckoutPostalCodes(province, locality)

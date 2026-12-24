@@ -447,3 +447,36 @@ test("getLocalitiesForProvince deduplica por clave y cachea el resultado", async
     mock.restore()
   }
 })
+
+test("cotización obsoleta: se cancela cuando nadie más la espera; una precarga o quien la retoma la conservan", async () => {
+  resetCheckoutQuoteClientStateForTests()
+  const signals: AbortSignal[] = []
+  const mock = installFetchMock((_, init) => new Promise<Response>((_resolve, reject) => {
+    const signal = init!.signal!
+    signals.push(signal)
+    signal.addEventListener("abort", () => reject(signal.reason))
+  }))
+  const destination = { cpDestino: "2000", localidad: "Rosario", provincia: "Santa Fe", items: savedItems }
+  try {
+    const first = new AbortController(), second = new AbortController()
+    void getShippingQuoteOptions(destination, first.signal).catch(() => {})
+    // Un efecto que se vuelve a ejecutar con el mismo destino la retoma: no se repite ni se corta.
+    first.abort()
+    const resumed = getShippingQuoteOptions(destination, second.signal)
+    await Promise.resolve()
+    assert.deepEqual([signals.length, signals[0].aborted], [1, false])
+    second.abort()
+    await assert.rejects(resumed)
+    assert.equal(signals[0].aborted, true)
+
+    const third = new AbortController()
+    void getShippingQuoteOptions(destination).catch(() => {})
+    void getShippingQuoteOptions(destination, third.signal).catch(() => {})
+    third.abort()
+    await Promise.resolve()
+    assert.deepEqual([signals.length, signals[1].aborted], [2, false], "la precarga sigue")
+  } finally {
+    mock.restore()
+    resetCheckoutQuoteClientStateForTests()
+  }
+})

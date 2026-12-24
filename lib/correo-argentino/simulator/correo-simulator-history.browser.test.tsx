@@ -209,8 +209,21 @@ const nameInput = (page: Page) => page.locator("label:has(> span:text-matches('^
 const recoveryBanner = (page: Page) => page.locator("[data-draft-recovery]")
 const path = (page: Page) => new URL(page.url()).pathname
 
+/** Las subsecciones de Configuración avanzada se abren desde su propia navegación. */
+async function openAdvanced(page: Page, name: string) {
+  await page.getByRole("tab", { name: "Configuración avanzada" }).click()
+  await page.getByRole("navigation", { name: "Configuración avanzada" }).getByRole("button", { name, exact: true }).click()
+}
+/** Nombre y vigencia están plegados debajo de la matriz. */
+async function openVersionData(page: Page) {
+  const details = page.locator("[data-tariff-details]")
+  await details.waitFor()
+  if (await details.getAttribute("open") === null) await details.locator("summary").first().click()
+}
+
 async function editName(page: Page, value: string) {
   await page.getByRole("tab", { name: "Tarifas" }).click()
+  await openVersionData(page)
   await nameInput(page).waitFor()
   await nameInput(page).fill(value)
   await nameInput(page).press("Enter")
@@ -234,6 +247,7 @@ async function returnToSimulator(page: Page) {
   await browserTraverse(page, "forward")
   assert.equal(path(page), SIM)
   await page.getByRole("tab", { name: "Tarifas" }).click()
+  await openVersionData(page)
   await nameInput(page).waitFor()
 }
 
@@ -363,9 +377,9 @@ test("Navigation API: error de guardado no navega; editar + Adelante también se
 test("Navigation API: formularios compartidos sin confirmaciones internas; recarga o cierre con aviso nativo", async () => {
   const { page, errors } = await open()
   await openSimulatorAndEdit(page)
-  await page.getByRole("tab", { name: "Zonas geográficas" }).click()
+  await openAdvanced(page, "Zonas geográficas")
   assert.equal(await dialog(page).count(), 0)
-  await page.getByRole("tab", { name: "Embalaje y parámetros" }).click()
+  await openAdvanced(page, "Embalaje y parámetros")
   assert.equal(await dialog(page).count(), 0)
   await browserTraverse(page, "back")
   await dialog(page).waitFor()
@@ -563,14 +577,15 @@ test("H-05 en HTTP local no seguro: zonas, reglas, tarifas, cajas y claves con i
   assert.equal(await page.evaluate("typeof crypto.randomUUID"), "undefined", "contexto no seguro: sin randomUUID")
   await page.locator("#to-sim").click()
   await page.getByRole("tab", { name: "Tarifas" }).click()
+  await openVersionData(page)
   await nameInput(page).waitFor()
 
   await page.getByText(/^Detalle de reglas/).click()
   await page.getByRole("button", { name: "Duplicar regla r1" }).click()
-  await page.getByRole("tab", { name: "Embalaje y parámetros" }).click()
+  await openAdvanced(page, "Embalaje y parámetros")
   await page.getByRole("button", { name: "Agregar caja" }).click()
   await page.getByRole("button", { name: "Agregar caja" }).click()
-  await page.getByRole("tab", { name: "Zonas geográficas" }).click()
+  await openAdvanced(page, "Zonas geográficas")
   await page.getByRole("button", { name: "Agregar zona" }).click()
   await page.locator("[aria-label='Zona']").click()
   await page.getByRole("option").nth(1).click()

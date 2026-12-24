@@ -1,3 +1,4 @@
+import type { CarrierIssue } from "./carrier-issues.ts"
 import { invalidConfig, strictBoolean, strictRecord } from "./parse.ts"
 
 /**
@@ -56,6 +57,8 @@ export interface CarrierFacts {
   correoCommercial: boolean
   /** Hay un tarifario propio utilizable para la vista previa. */
   correoTariff: boolean
+  /** Qué falta para que el simulador de Correo Argentino cotice; null si está listo. */
+  correoIssue?: Extract<CarrierIssue, "simulator_disabled" | "no_tariff" | "invalid_tariff"> | null
 }
 
 export type CarrierStatus = "active" | "disabled" | "incomplete" | "simulation" | "unavailable" | "pending"
@@ -68,7 +71,7 @@ export const CARRIER_STATUS_LABELS: Record<CarrierStatus, string> = {
   pending: "Pendiente de integración",
 }
 
-export interface CarrierState { status: CarrierStatus; detail: string }
+export interface CarrierState { status: CarrierStatus; detail: string; issue?: CarrierIssue }
 
 /** Que un interruptor esté encendido no alcanza para mostrar "Activo". */
 export function describeCarriers(rules: CarrierRules, facts: CarrierFacts): Record<"andreani" | "correo_argentino" | "beyonix", CarrierState> {
@@ -86,9 +89,13 @@ export function describeCarriers(rules: CarrierRules, facts: CarrierFacts): Reco
       ? state("disabled", "No participa de la vista previa. No se vende en la tienda.")
       : !rules.correoArgentino.home
         ? state("pending", "La sucursal todavía no tiene tarifa verificada.")
-        : facts.correoTariff
-          ? state("simulation", "Cotiza sólo en la vista previa, con el tarifario experimental. No se vende.")
-          : state("incomplete", "Falta un tarifario: generalo desde el simulador de Correo Argentino.")
+        : !facts.correoTariff || facts.correoIssue === "no_tariff"
+          ? { ...state("incomplete", "Falta elegir un tarifario vigente. No se vende en la tienda."), issue: "no_tariff" as const }
+          : facts.correoIssue === "simulator_disabled"
+            ? { ...state("incomplete", "El simulador está desactivado: no muestra precios en la vista previa."), issue: "simulator_disabled" as const }
+            : facts.correoIssue === "invalid_tariff"
+              ? { ...state("incomplete", "El tarifario vigente tiene errores que impiden cotizar."), issue: "invalid_tariff" as const }
+              : state("simulation", "Listo para simular en la vista previa, con el tarifario experimental. No se vende.")
   const beyonix = !facts.localEnabled
     ? state("disabled", "No se ofrece en la tienda. Conserva cobertura, precio y calendario.")
     : !facts.localHasPostalCodes

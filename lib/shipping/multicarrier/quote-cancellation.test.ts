@@ -38,7 +38,7 @@ function respond(url: URL, network: Network): Response {
     if (url.pathname === "/login") return new Response("{}", { headers: { "x-authorization-token": "token-prueba" } })
     if (url.pathname === "/v1/localidades") return Response.json([{ idDeProvLocalidad: 1, localidad: "ROSARIO", provincia: "SANTA FE", codigosPostales: ["2000"] }])
     if (url.pathname === "/v2/sucursales") return Response.json([{ id: 10, codigo: "ROS", numero: "1", descripcion: "ROSARIO", canal: "B2C", direccion: { calle: "Mitre", numero: "1", provincia: "Santa Fe", localidad: "Rosario", region: "Litoral", pais: "Argentina", codigoPostal: "2000" } }])
-    return Response.json({ pesoAforado: "1", tarifaSinIva: money(8000), tarifaConIva: money(9680) })
+    return Response.json({ pesoAforado: chargeableGrams, tarifaSinIva: money(8000), tarifaConIva: money(9680) })
   }
   if (url.host !== "local-test.invalid") return Response.json([])
   const table = url.pathname.split("/").pop()
@@ -51,6 +51,9 @@ function respond(url: URL, network: Network): Response {
   }
   return Response.json([], { status: url.pathname.endsWith("andreani_quote_snapshots") ? 201 : 200 })
 }
+
+/** Peso aforado que informa Andreani, en gramos (como la respuesta real). */
+let chargeableGrams = "2100.00"
 
 function simulate(t: TestContext): Network {
   const network: Network = { calls: [], hang: () => false, price: 20_000, markup: 10, count: (part) => network.calls.filter((call) => call.target.includes(part)).length }
@@ -225,6 +228,41 @@ test("withTimeout: sin temporizadores pendientes y sin rechazos tardíos", async
 const CORREO_ENV = {
   NODE_ENV: "test", CORREO_ARGENTINO_ENV: "TEST", CORREO_ARGENTINO_TEST_USER: "u", CORREO_ARGENTINO_TEST_PASSWORD: "p", CORREO_ARGENTINO_TEST_CUSTOMER_ID: "0001", CORREO_ARGENTINO_TEST_ORIGIN_POSTAL_CODE: "2000",
 } as unknown as NodeJS.ProcessEnv
+
+test("vista previa de Andreani: el desglose usa sólo lo que informa y coincide con el precio de venta", async (t) => {
+  simulate(t)
+  const { createAdminClient } = await import("../../supabase/admin.ts")
+  const data = await previewCheckout(createAdminClient() as never, "admin", {
+    items: [{ productId: 10, variantId: null, quantity: 1 }], destination: { provincia: "Santa Fe", localidad: "Rosario", cpDestino: "2000" },
+    carriers: { andreani: true, beyonix: false, correo_argentino: false }, now: "2026-12-23T12:00", accreditedAt: null, payment: "mercadopago",
+    rules: parseCarrierRules(DEFAULT_CARRIER_RULES), schedule: parseLocalSchedule(DEFAULT_LOCAL_SCHEDULE),
+  })
+  const sold = await andreani({})
+  for (const type of ["domicilio", "sucursal"] as const) {
+    const breakdown = data.breakdowns[`andreani:${type}`]
+    // 9.680 + 10 % = 10.648 → 10.650; menos 3.000 de bonificación.
+    assert.deepEqual(breakdown.price, { baseAmount: 9680, markupPercent: 10, markupAmount: 968, roundingAmount: 2, logisticsAmount: 10_650, bonusAmount: 3000, bonusKind: "purchase", finalAmount: 7650 })
+    assert.deepEqual(breakdown.parcels, [{ dims: [30, 20, 10], realWeightG: 1000, volumetricWeightG: null, billableWeightG: 2100 }])
+    assert.deepEqual([breakdown.zone, breakdown.weightRange, breakdown.evidence], [null, null, null], "lo que Andreani no informa no se inventa")
+    assert.equal(data.options.find((option) => option.key === `andreani:${type}`)!.finalPrice, 7650)
+  }
+  // La respuesta pública no lleva nada del cálculo interno.
+  assert.doesNotMatch(JSON.stringify(sold), /markup|providerAmount|breakdown|9680|chargeable/i)
+})
+
+test("vista previa de Andreani: un peso facturable menor que el físico no se muestra", async (t) => {
+  simulate(t)
+  const previous = chargeableGrams
+  chargeableGrams = "1"
+  t.after(() => { chargeableGrams = previous })
+  const { createAdminClient } = await import("../../supabase/admin.ts")
+  const data = await previewCheckout(createAdminClient() as never, "admin", {
+    items: [{ productId: 10, variantId: null, quantity: 2 }], destination: { provincia: "Santa Fe", localidad: "Rosario", cpDestino: "2000" },
+    carriers: { andreani: true, beyonix: false, correo_argentino: false }, now: "2026-12-23T12:00", accreditedAt: null, payment: "mercadopago",
+    rules: parseCarrierRules(DEFAULT_CARRIER_RULES), schedule: parseLocalSchedule(DEFAULT_LOCAL_SCHEDULE),
+  })
+  assert.ok(data.breakdowns["andreani:domicilio"].parcels.every((parcel) => parcel.billableWeightG === null))
+})
 
 test("Correo Argentino: la cancelación llega al transporte y no se reintenta", async () => {
   const sent: Array<{ path: string; signal?: AbortSignal }> = []

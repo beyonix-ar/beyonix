@@ -3,6 +3,7 @@ import { NextResponse } from "next/server"
 import { quoteAllCarriers } from "@/lib/shipping/multicarrier/central-quote"
 import { ALL_QUOTE_CARRIERS } from "@/lib/shipping/multicarrier/central-quote-types"
 import { getStorefrontFlags } from "@/lib/shipping/multicarrier/flags"
+import { newQuoteId, QUOTE_ID_HEADER } from "@/lib/shipping/quote-trace"
 
 export const dynamic = "force-dynamic"
 export const revalidate = 0
@@ -19,9 +20,10 @@ export async function POST(request: Request) {
   const { carriers: requested, ...quote } = payload as Record<string, unknown>
   const carriers = requested === undefined ? ALL_QUOTE_CARRIERS : ALL_QUOTE_CARRIERS.filter((carrier) => Array.isArray(requested) && requested.includes(carrier))
   if (carriers.length === 0) return NextResponse.json({ error: "Solicitud inválida." }, { status: 400, headers: HEADERS })
+  const correlationId = newQuoteId()
   // Cada integración valida la solicitud con su propio normalizador.
   try {
-    return NextResponse.json(await quoteAllCarriers(quote as never, {}, carriers, request.signal), { headers: HEADERS })
+    return NextResponse.json(await quoteAllCarriers(quote as never, { correlationId }, carriers, request.signal), { headers: { ...HEADERS, [QUOTE_ID_HEADER]: correlationId } })
   } catch (error) {
     // El navegador canceló (cambió el destino o el carrito): ya nadie espera la respuesta.
     if (request.signal.aborted) return new Response(null, { status: 499, headers: HEADERS })

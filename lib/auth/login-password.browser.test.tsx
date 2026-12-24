@@ -59,8 +59,8 @@ const stubs: Plugin = {
             province: "CABA", provinceOptions: [{ value: "CABA", label: "Ciudad Autónoma de Buenos Aires" }], handleProvinceChange: noop,
             manualLocalityMode: false, locality: "PALERMO", setLocality: noop, disableManualLocality: noop, enableManualLocality: noop,
             localityOptions: [{ value: "PALERMO", label: "PALERMO" }], handleLocalityChange: noop, localitiesLoading: false, localityLoadError: "",
-            cpEntryIsManual: false, postalCode: "1406", handlePostalCodeChange: noop, postalCodeOptions: [{ value: "1406", label: "1406" }],
-            postalCodesLoading: false, postalCodeLoadError: "", showManualPostalCodeOption: false, retryPostalCodes: noop, enableManualPostalCode: noop,
+            cpEntryIsManual: false, postalCode: "1406", handlePostalCodeChange: noop, postalCodeOptions: ["1406"],
+            postalCodesLoading: false, postalCodeLoadError: "", showManualPostalCodeOption: false, retryPostalCodes: noop, handlePostalCodeSelect: noop, noPostalCodes: false, postalAssist: null, choosePostalDestination: noop, resumeAfterPostalLookup: () => false, enableManualPostalCode: noop,
           }
         }`,
     }

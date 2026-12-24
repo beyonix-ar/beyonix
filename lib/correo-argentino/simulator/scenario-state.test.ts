@@ -200,3 +200,38 @@ test("F-01: cargar el caso de referencia o Nueva simulación restablece escenari
   // set_policy idéntico: misma sesión (sin renders ni transiciones).
   assert.equal(planSession(clean.session, { type: "set_policy", field: "fixedBonus", value: "" }, today).session, clean.session)
 })
+
+test("traer el armado: reemplaza sin acumular, avisa sólo si se pierde algo cargado a mano y no arrastra el importe observado", () => {
+  const draft = {
+    tariffId: "t1", service: "paqar_clasico" as const, deliveryMode: "home" as const, destination: { provinceCode: "S", postalCode: "2000", locality: "ROSARIO" },
+    items: [{ key: "7:-", productId: 7, variantId: null, name: lamp.name, priceCents: lamp.priceCents, weightG: 900, lengthCm: 30, widthCm: 20, heightCm: 15, quantity: 2, unitCost: "" }], dims: [32.5, 24, 30], weightG: 2100,
+  }
+  const first = planScenario(initialScenario(TODAY), { type: "load_package", draft }, TODAY)
+  assert.deepEqual(first.losses, [])
+  assert.equal(scenarioKind(first.state), "catalog_with_corrections")
+  assert.deepEqual([first.state.manual.lengthCm, first.state.manual.weightG, first.state.destination.postalCode], ["32,5", "2100", "2000"])
+
+  const again = planScenario(first.state, { type: "load_package", draft }, TODAY)
+  assert.equal(again.state, first.state, "el mismo armado no cambia nada")
+  const updated = planScenario(first.state, { type: "load_package", draft: { ...draft, weightG: 2500 } }, TODAY)
+  assert.deepEqual(updated.losses, [], "un armado sin tocar se reemplaza sin preguntar")
+  assert.equal(updated.state.items.length, 1)
+
+  const { state: observed } = run(first.state, { type: "set_observation", patch: { amount: "9.041" } })
+  const replaced = planScenario(observed, { type: "load_package", draft: { ...draft, weightG: 2500 } }, TODAY)
+  assert.equal(replaced.losses.length, 1)
+  assert.equal(replaced.state.observation.amount, "")
+  const { state: edited } = run(first.state, { type: "set_quantity", key: "7:-", quantity: 3 })
+  assert.equal(planScenario(edited, { type: "load_package", draft }, TODAY).losses.length, 1)
+})
+
+test("la página lee ?seccion= con definiciones que no son de cliente y no acepta valores inventados", async () => {
+  const { readFile } = await import("node:fs/promises")
+  const page = await readFile("app/admin/logistica/correo-argentino/page.tsx", "utf8")
+  const source = /import \{ parsePlace \} from "@\/(.+)"/.exec(page)?.[1]
+  assert.ok(source, "la página importa parsePlace")
+  assert.doesNotMatch(await readFile(`${source}.ts`, "utf8"), /^\s*"use client"/m, "llamarla desde el servidor rompería la página")
+  const { parsePlace } = await import("../../../app/admin/sections/logistica/correo-argentino/places.ts")
+  assert.deepEqual(parsePlace("inventada"), parsePlace(undefined))
+  assert.notDeepEqual(parsePlace("tarifas"), parsePlace(undefined))
+})

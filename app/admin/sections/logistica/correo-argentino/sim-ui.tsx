@@ -1,7 +1,7 @@
 "use client"
 
 import { useRef, useState, type ReactNode } from "react"
-import { AlertTriangle, FlaskConical, Lock, Save, Undo2 } from "lucide-react"
+import { AlertTriangle, Lock, Save, Undo2 } from "lucide-react"
 
 import {
   adminControlClassName,
@@ -14,15 +14,6 @@ import { cn } from "@/lib/utils"
 import type { TariffIssue } from "@/lib/correo-argentino/simulator/validation"
 import { CORREO_SIM_TARIFF_STATUS_LABELS, type CorreoSimTariffStatus } from "@/lib/correo-argentino/simulator/types"
 import type { DraftRecovery, TariffEditor } from "./use-tariff-editor"
-
-export function SimulationNotice() {
-  return (
-    <AdminInfoBlock tone="info" icon={<FlaskConical className="size-4" />}>
-      <strong className="font-black">Simulación administrativa sin impacto comercial.</strong>{" "}
-      Las tarifas y simulaciones de este módulo no se muestran a clientes, no cambian el checkout ni los pedidos y no consultan a Correo Argentino.
-    </AdminInfoBlock>
-  )
-}
 
 export function StatusBadge({ status }: { status: CorreoSimTariffStatus }) {
   const tone = status === "published" ? "success" : status === "draft" ? "warning" : "neutral"
@@ -230,7 +221,7 @@ export function KeyValue({ label, value, help }: { label: string; value: ReactNo
 export function NoTariffSelected({ action }: { action?: ReactNode }) {
   return (
     <div className="rounded-xl border border-dashed border-white/15 p-6 text-center text-sm text-white/60">
-      <p>Elegí una versión de tarifa en la pestaña <strong className="text-white">Tarifas</strong> para editar esta sección.</p>
+      <p>Elegí una versión de tarifa en <strong className="text-white">Tarifas</strong> para editar esta sección.</p>
       {action ? <div className="mt-3">{action}</div> : null}
     </div>
   )

@@ -9,22 +9,28 @@ import {
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
+  type RefObject,
 } from "react"
 import { createPortal } from "react-dom"
-import { Check, ChevronDown, Search, X } from "lucide-react"
+import { Check, ChevronDown, LoaderCircle, Search, X } from "lucide-react"
 
 import { cn } from "@/lib/utils"
-import { normalizeArgentineLocationKey } from "@/lib/validation/account-fields"
-import {
-  filterGeographicOptions,
-  LOCALITY_SEARCH_HINT,
-  LOCALITY_SEARCH_MIN_CHARS,
-} from "@/lib/validation/locality-search"
+import { filterGeographicOptions } from "@/lib/validation/locality-search"
 
 export interface GeographicSelectOption {
   value: string
   label: string
+  /** Aclaración bajo el nombre (p. ej. localidades homónimas). */
+  detail?: string
 }
+
+/** Filas de alto fijo: permiten dibujar sólo las visibles en listas largas. */
+const ROW_HEIGHT = 44
+const SEARCH_HEIGHT = 49
+const LIST_PADDING = 4
+/** Hasta acá se dibuja la lista entera; Buenos Aires tiene más de 2.000 localidades. */
+const VIRTUALIZE_FROM = 150
+const OVERSCAN = 8
 
 interface DropdownPosition {
   left: number
@@ -51,6 +57,8 @@ export function GeographicSelect({
   errorMessage = "",
   ariaLabel,
   describedBy,
+  variant = "field",
+  anchorRef,
 }: {
   id: string
   value: string
@@ -69,21 +77,23 @@ export function GeographicSelect({
   ariaLabel: string
   /** id(s) del texto de ayuda/error asociado al campo (aria-describedby). */
   describedBy?: string
+  /** "icon": sólo la flecha, para acompañar un campo de texto. */
+  variant?: "field" | "icon"
+  /** Elemento bajo el que se abre la lista; por defecto, el propio botón. */
+  anchorRef?: RefObject<HTMLElement | null>
 }) {
   const listboxId = useId()
   const triggerRef = useRef<HTMLButtonElement>(null)
   const dropdownRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
-  const optionRefs = useRef<Array<HTMLButtonElement | null>>([])
+  const listRef = useRef<HTMLDivElement>(null)
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState("")
   const [activeIndex, setActiveIndex] = useState(0)
   const [position, setPosition] = useState<DropdownPosition | null>(null)
+  const [scrollTop, setScrollTop] = useState(0)
 
   const selectedOption = options.find((option) => option.value === value)
-  const normalizedQuery = normalizeArgentineLocationKey(query)
-  // Con búsqueda (localidades) no se lista todo: hacen falta 3 caracteres.
-  const searchTooShort = searchable && normalizedQuery.length < LOCALITY_SEARCH_MIN_CHARS
   const visibleOptions = useMemo(
     () => (searchable ? filterGeographicOptions(options, query) : options),
     [options, query, searchable],
@@ -91,17 +101,17 @@ export function GeographicSelect({
   const unavailable = disabled || loading || locked
 
   const updatePosition = useCallback(() => {
-    const trigger = triggerRef.current
-    if (!trigger) return
+    const anchor = anchorRef?.current ?? triggerRef.current
+    if (!anchor) return
 
-    const rect = trigger.getBoundingClientRect()
+    const rect = anchor.getBoundingClientRect()
     const viewportPadding = 8
     const gap = 6
-    const optionHeight = 40
-    const chromeHeight = searchable ? 48 : 8
+    const chromeHeight = (searchable ? SEARCH_HEIGHT : 0) + LIST_PADDING * 2 + 2
+    // Con búsqueda la altura no depende de cuántas queden al filtrar: la lista no salta.
     const desiredHeight =
-      Math.min(compact ? 8 : 20, Math.max(1, options.length + 1)) *
-        optionHeight +
+      Math.min(compact || searchable ? 8 : 12, Math.max(2, options.length)) *
+        ROW_HEIGHT +
       chromeHeight
     const availableBelow = window.innerHeight - rect.bottom - viewportPadding - gap
     const availableAbove = rect.top - viewportPadding - gap
@@ -125,7 +135,7 @@ export function GeographicSelect({
         ? { bottom: window.innerHeight - rect.top + gap }
         : { top: rect.bottom + gap }),
     })
-  }, [compact, options.length, searchable])
+  }, [anchorRef, compact, options.length, searchable])
 
   useLayoutEffect(() => {
     if (!open) return
@@ -141,18 +151,20 @@ export function GeographicSelect({
     }
   }, [open, updatePosition])
 
+  const positioned = open && position !== null
+  useEffect(() => {
+    if (!positioned) return
+    // En pantallas táctiles no se abre el teclado solo: taparía la lista.
+    const touch = window.matchMedia("(pointer: coarse)").matches
+    const focusTimer = window.setTimeout(() => {
+      if (searchable && !touch) searchRef.current?.focus()
+      else listRef.current?.focus({ preventScroll: true })
+    }, 0)
+    return () => window.clearTimeout(focusTimer)
+  }, [positioned, searchable])
+
   useEffect(() => {
     if (!open) return
-
-    const selectedIndex = visibleOptions.findIndex(
-      (option) => option.value === value,
-    )
-    setActiveIndex(Math.max(0, selectedIndex))
-
-    const focusTimer = window.setTimeout(() => {
-      if (searchable) searchRef.current?.focus()
-      else optionRefs.current[Math.max(0, selectedIndex)]?.focus()
-    }, 0)
 
     const handlePointerDown = (event: MouseEvent) => {
       const target = event.target as Node
@@ -173,15 +185,34 @@ export function GeographicSelect({
     document.addEventListener("mousedown", handlePointerDown)
     document.addEventListener("keydown", handleEscape)
     return () => {
-      window.clearTimeout(focusTimer)
       document.removeEventListener("mousedown", handlePointerDown)
       document.removeEventListener("keydown", handleEscape)
     }
-  }, [open, searchable, value, visibleOptions])
-
-  useEffect(() => {
-    if (!open) setQuery("")
   }, [open])
+
+  // Al abrir, la opción elegida queda a la vista.
+  useLayoutEffect(() => {
+    if (!positioned || !listRef.current) return
+    const selectedIndex = options.findIndex((option) => option.value === value)
+    listRef.current.scrollTop = Math.max(0, selectedIndex - 2) * ROW_HEIGHT
+    // Sólo al abrir: después manda el desplazamiento de la persona.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [positioned])
+
+  const openList = () => {
+    setQuery("")
+    setActiveIndex(Math.max(0, options.findIndex((option) => option.value === value)))
+    setScrollTop(0)
+    setPosition(null)
+    setOpen(true)
+  }
+
+  const search = (text: string) => {
+    setQuery(text)
+    setActiveIndex(0)
+    setScrollTop(0)
+    if (listRef.current) listRef.current.scrollTop = 0
+  }
 
   const selectOption = (option: GeographicSelectOption) => {
     // Volver a elegir la opción actual no es un cambio: no limpia campos dependientes (p. ej. el CP).
@@ -196,34 +227,62 @@ export function GeographicSelect({
     if (unavailable) return
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault()
-      setOpen(true)
+      if (!open) openList()
       return
     }
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault()
-      setOpen((current) => !current)
+      if (open) setOpen(false)
+      else openList()
     }
   }
 
+  const moveTo = (index: number) => {
+    const next = Math.min(visibleOptions.length - 1, Math.max(0, index))
+    setActiveIndex(next)
+    const list = listRef.current
+    if (!list) return
+    const top = LIST_PADDING + next * ROW_HEIGHT
+    if (top < list.scrollTop) list.scrollTop = top - LIST_PADDING
+    else if (top + ROW_HEIGHT > list.scrollTop + list.clientHeight) list.scrollTop = top + ROW_HEIGHT + LIST_PADDING - list.clientHeight
+  }
+
   const handleListKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (!visibleOptions.length) return
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault()
-      const offset = event.key === "ArrowDown" ? 1 : -1
-      setActiveIndex((current) => {
-        const next =
-          (current + offset + visibleOptions.length) % visibleOptions.length
-        optionRefs.current[next]?.focus()
-        return next
-      })
+    if (event.key === "Tab") {
+      setOpen(false)
+      triggerRef.current?.focus()
       return
     }
-    if (event.key === "Enter") {
+    if (!visibleOptions.length) return
+    const count = visibleOptions.length
+    const inSearch = event.target === searchRef.current
+    const target =
+      event.key === "ArrowDown" ? (activeIndex + 1) % count
+        : event.key === "ArrowUp" ? (activeIndex - 1 + count) % count
+          : event.key === "PageDown" ? activeIndex + 7
+            : event.key === "PageUp" ? activeIndex - 7
+              // Dentro de la búsqueda, Inicio y Fin mueven el cursor del texto.
+              : event.key === "Home" && !inSearch ? 0
+                : event.key === "End" && !inSearch ? count - 1
+                  : null
+    if (target !== null) {
+      event.preventDefault()
+      moveTo(target)
+      return
+    }
+    if (event.key === "Enter" && !(event.target instanceof HTMLButtonElement)) {
       event.preventDefault()
       const option = visibleOptions[activeIndex]
       if (option) selectOption(option)
     }
   }
+
+  const virtual = visibleOptions.length > VIRTUALIZE_FROM
+  const listHeight = position ? Math.max(ROW_HEIGHT * 2, position.maxHeight - (searchable ? SEARCH_HEIGHT : 0) - 2) : 0
+  const firstRow = virtual ? Math.max(0, Math.floor(scrollTop / ROW_HEIGHT) - OVERSCAN) : 0
+  const lastRow = virtual ? Math.min(visibleOptions.length, Math.ceil((scrollTop + listHeight) / ROW_HEIGHT) + OVERSCAN) : visibleOptions.length
+  const optionId = (index: number) => `${listboxId}-${index}`
+  const activeOptionId = visibleOptions[activeIndex] && activeIndex >= firstRow && activeIndex < lastRow ? optionId(activeIndex) : undefined
 
   const dropdown = open && position && (
     <div
@@ -245,12 +304,12 @@ export function GeographicSelect({
             <input
               ref={searchRef}
               value={query}
-              onChange={(event) => {
-                setQuery(event.target.value)
-                setActiveIndex(0)
-              }}
+              onChange={(event) => search(event.target.value)}
               placeholder="Buscar localidad…"
               aria-label="Buscar localidad"
+              aria-controls={listboxId}
+              aria-activedescendant={activeOptionId}
+              autoComplete="off"
               className="min-w-0 flex-1 bg-transparent text-sm font-semibold text-white outline-none placeholder:text-white/36"
             />
             {query && (
@@ -259,8 +318,7 @@ export function GeographicSelect({
                 aria-label="Limpiar búsqueda"
                 title="Limpiar búsqueda"
                 onClick={() => {
-                  setQuery("")
-                  setActiveIndex(0)
+                  search("")
                   searchRef.current?.focus()
                 }}
                 className="flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-white/42 transition-colors hover:bg-white/[0.06] hover:text-[#D7ECFF] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beyonix-blue-light/35"
@@ -273,17 +331,17 @@ export function GeographicSelect({
       )}
 
       <div
+        ref={listRef}
         id={listboxId}
         role="listbox"
+        tabIndex={-1}
         aria-label={ariaLabel}
-        className="custom-scrollbar overflow-y-auto overscroll-contain p-1"
-        style={{
-          maxHeight: Math.max(
-            72,
-            position.maxHeight - (searchable ? 48 : 0),
-          ),
-        }}
+        aria-activedescendant={activeOptionId}
+        onScroll={virtual ? (event) => setScrollTop(event.currentTarget.scrollTop) : undefined}
+        className="custom-scrollbar overflow-y-auto overscroll-contain p-1 outline-none"
+        style={{ maxHeight: listHeight }}
       >
+        <div role="presentation" style={{ height: firstRow * ROW_HEIGHT }} />
         {visibleOptions.length === 0 ? (
           <p
             className={cn(
@@ -294,29 +352,29 @@ export function GeographicSelect({
             {errorMessage ||
               (options.length === 0
                 ? emptyLabel
-                : searchTooShort
-                  ? LOCALITY_SEARCH_HINT
-                  : normalizedQuery
-                    ? "No encontramos coincidencias."
-                    : emptyLabel)}
+                : "No encontramos coincidencias.")}
           </p>
         ) : (
-          visibleOptions.map((option, index) => {
+          visibleOptions.slice(firstRow, lastRow).map((option, offset) => {
+            const index = firstRow + offset
             const selected = option.value === value
             const active = index === activeIndex
             return (
               <button
                 key={option.value}
-                ref={(element) => {
-                  optionRefs.current[index] = element
-                }}
+                id={optionId(index)}
                 type="button"
                 role="option"
+                tabIndex={-1}
                 aria-selected={selected}
+                aria-setsize={visibleOptions.length}
+                aria-posinset={index + 1}
+                title={option.detail}
+                style={{ height: ROW_HEIGHT }}
                 onMouseEnter={() => setActiveIndex(index)}
                 onClick={() => selectOption(option)}
                 className={cn(
-                  "flex min-h-10 w-full cursor-pointer items-center justify-between gap-3 rounded-md px-3 py-2 text-left text-sm font-semibold leading-5 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-beyonix-blue-light/35",
+                  "flex w-full cursor-pointer items-center justify-between gap-3 rounded-md px-3 text-left text-sm font-semibold leading-5 transition-colors duration-200 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-beyonix-blue-light/35",
                   selected
                     ? "bg-[#112A43] text-[#F8FAFC] shadow-[inset_0_0_0_1px_rgba(148,197,255,0.22)]"
                     : active
@@ -324,12 +382,16 @@ export function GeographicSelect({
                       : "text-white/72 hover:bg-beyonix-blue-light/10 hover:text-[#D7ECFF]",
                 )}
               >
-                <span className="min-w-0 [overflow-wrap:anywhere]">{option.label}</span>
+                <span className="min-w-0 flex-1">
+                  <span className={option.detail ? "block truncate" : "line-clamp-2 [overflow-wrap:anywhere]"}>{option.label}</span>
+                  {option.detail ? <span className="block truncate text-11px font-medium leading-4 opacity-75">{option.detail}</span> : null}
+                </span>
                 {selected && <Check className="size-3.5 shrink-0 text-beyonix-sky" />}
               </button>
             )
           })
         )}
+        <div role="presentation" style={{ height: (visibleOptions.length - lastRow) * ROW_HEIGHT }} />
       </div>
     </div>
   )
@@ -348,10 +410,12 @@ export function GeographicSelect({
         aria-describedby={describedBy || undefined}
         disabled={disabled || loading}
         onClick={() => {
-          if (!unavailable) setOpen((current) => !current)
+          if (unavailable) return
+          if (open) setOpen(false)
+          else openList()
         }}
         onKeyDown={handleTriggerKeyDown}
-        className={cn(
+        className={variant === "icon" ? "flex size-9 shrink-0 cursor-pointer items-center justify-center rounded-md text-white/60 transition-colors hover:bg-[#112A43] hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-beyonix-blue-light/35 disabled:cursor-default disabled:opacity-50" : cn(
           "beyonix-checkout-input flex min-h-10 w-full min-w-0 items-center justify-between gap-3 rounded-lg border bg-[#10151C] px-3 py-1.5 text-left font-heading text-sm font-semibold leading-tight transition-all focus-visible:outline-none focus-visible:ring-2",
           open
             ? "border-beyonix-blue-light/65 text-[#D7ECFF] ring-2 ring-beyonix-blue-light/18"
@@ -363,10 +427,14 @@ export function GeographicSelect({
           locked && "cursor-default",
         )}
       >
-        <span className="line-clamp-2 min-w-0 [overflow-wrap:anywhere]">
-          {loading ? loadingLabel : selectedOption?.label ?? placeholder}
-        </span>
-        {locked && selectedOption ? (
+        {variant === "icon" ? null : (
+          <span className="line-clamp-2 min-w-0 [overflow-wrap:anywhere]">
+            {loading ? loadingLabel : selectedOption?.label ?? placeholder}
+          </span>
+        )}
+        {variant === "icon" && loading ? (
+          <LoaderCircle aria-hidden="true" className="size-4 shrink-0 animate-spin" />
+        ) : locked && selectedOption ? (
           <Check className="size-3.5 shrink-0 text-beyonix-sky" />
         ) : (
           <ChevronDown

@@ -273,6 +273,7 @@ export interface RegisterResult {
   error?: string
   /** Campo del formulario al que corresponde el error, cuando es inequívoco. */
   field?: RegisterField
+  /** Con `ok`: falta confirmar el correo (true) o ya se puede iniciar sesión (false). */
   requiresConfirmation?: boolean
   pendingUserId?: string
   confirmationHandoff?: string
@@ -1072,6 +1073,20 @@ export function AuthProvider({
           }
         }
 
+        // El servidor confirma que el código postal corresponda ANTES de crear
+        // la cuenta: signUp crea usuario y perfil juntos.
+        const address: { field?: unknown; error?: unknown; ok?: unknown } | null = await fetch("/api/auth/register/address", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ province: form.province, locality: form.locality, postalCode: form.postalCode }),
+          signal: AbortSignal.timeout(15_000),
+        }).then((response) => response.json()).catch(() => null)
+        if (address?.ok !== true) {
+          return address?.field === "postalCode" && typeof address.error === "string"
+            ? { ok: false, field: "postalCode", error: address.error }
+            : { ok: false, error: SIGNUP_CONNECTIVITY_ERROR }
+        }
+
         registrationInProgress.current = true
         // Misma normalización (trim + lowercase) que app/api/auth/profile/route.ts
         // (PATCH) y que get_profile_email_by_username()/el índice
@@ -1196,17 +1211,24 @@ export function AuthProvider({
           data.session ||
           isEmailConfirmed(data.user)
         ) {
+          // Confirmación automática: la cuenta YA existe, así que es un alta
+          // correcta; informarla como error habilitaba una segunda solicitud.
+          // La sesión que entrega el alta no se usa: se ingresa con la contraseña.
           if (data.session) {
-            await supabase.auth.signOut()
+            const { error: signOutError } = await supabase.auth
+              .signOut()
+              .catch((error: unknown) => ({ error }))
+
+            // Si el cierre falla, supabase-js conserva la sesión guardada.
+            if (signOutError) clearSupabaseBrowserSession()
           }
 
           registrationInProgress.current = false
           setUser(null)
 
           return {
-            ok: false,
-            error:
-              "Supabase confirmó el email automáticamente. Revisá la configuración del proyecto conectado antes de continuar.",
+            ok: true,
+            requiresConfirmation: false,
           }
         }
 

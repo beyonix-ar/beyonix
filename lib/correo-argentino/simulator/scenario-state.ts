@@ -80,6 +80,19 @@ export interface ScenarioState {
   manual: ManualFields
   observation: ObservationDraft
   referenceCase: boolean
+  /** Firma del escenario tal como se trajo del armado automático: mientras no cambie, reemplazarlo no pierde nada. */
+  packageSignature?: string
+}
+
+/** Paquete ya calculado por el armado automático, con lo necesario para guardarlo o compararlo. */
+export interface PackageDraft {
+  tariffId: string
+  service: CorreoSimService
+  deliveryMode: CorreoSimDeliveryMode
+  destination: ScenarioState["destination"]
+  items: ScenarioItem[]
+  dims: readonly number[]
+  weightG: number
 }
 
 export type ScenarioKind = "empty" | "catalog" | "catalog_with_corrections" | "physical_package"
@@ -114,6 +127,7 @@ export type ScenarioAction =
   | { type: "set_observation"; patch: Partial<Omit<ObservationDraft, "scenarioSignature">> }
   | { type: "confirm_observation_scenario" }
   | { type: "load_reference" }
+  | { type: "load_package"; draft: PackageDraft }
   | { type: "reset" }
 
 export interface ScenarioTransition {
@@ -310,6 +324,18 @@ export function planScenario(state: ScenarioState, action: ScenarioAction, today
       const next = referenceScenario(today, state.service)
       if (JSON.stringify(next) === JSON.stringify(state)) return same
       return { state: next, losses: isUserScenario(state, today) ? ["el escenario actual (productos, medidas, destino y cotización observada)"] : [] }
+    }
+    case "load_package": {
+      const { draft } = action
+      const [lengthCm, widthCm, heightCm] = draft.dims.map((side) => String(side).replace(".", ","))
+      const next: ScenarioState = {
+        ...initialScenario(today), simulationMode: "manual", service: draft.service, deliveryMode: draft.deliveryMode, destination: { ...draft.destination },
+        items: draft.items.map((item) => ({ ...item })), manual: { ...EMPTY_MANUAL, lengthCm, widthCm, heightCm, weightG: String(draft.weightG) },
+      }
+      next.packageSignature = scenarioSignature(next)
+      const untouched = state.packageSignature === scenarioSignature(state)
+      if (untouched && state.packageSignature === next.packageSignature) return same
+      return { state: next, losses: observationFilled(state.observation) || (isUserScenario(state, today) && !untouched) ? ["el escenario actual (productos, medidas, destino y cotización observada)"] : [] }
     }
     case "reset": {
       const next = { ...initialScenario(today), service: state.service }

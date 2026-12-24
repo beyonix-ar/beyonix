@@ -506,7 +506,7 @@ export function CustomerCreditSection({
 
 const MARKUP_PREVIEW_PROVIDER_AMOUNT = 10_000
 const MARKUP_HELP =
-  "Porcentaje adicional aplicado a la tarifa de Andreani para cubrir embalaje, traslados y costos operativos."
+  "Porcentaje adicional aplicado a las tarifas de los transportistas externos para cubrir embalaje, traslados, costos operativos e imprevistos."
 
 /** Mismo cálculo que el servidor (centavos y puntos básicos). null si es inválido. */
 function parseMarkupDraft(value: string): number | null {
@@ -553,12 +553,12 @@ export function ShippingQuoteSection({ saved, disabled, saving, feedback, onSave
       <p className="mb-2 text-12px leading-4 text-white/62">{MARKUP_HELP}</p>
       <ConfigValueList>
         <ConfigValueRow
-          label={<>Recargo logístico <AdminHelpTip label="Recargo logístico" text="Se suma a la tarifa de Andreani en cada cotización. Las órdenes ya creadas conservan su porcentaje." /></>}
+          label={<>Recargo logístico <AdminHelpTip label="Recargo logístico" text="Se suma una sola vez a cada cotización de Andreani y a las simulaciones de Correo Argentino. Envío BEYONIX no lleva recargo. Las órdenes ya creadas conservan su porcentaje." /></>}
           editing={editing}
         >
           {editing ? (
             <PercentInput
-              ariaLabel="Recargo logístico sobre la tarifa de Andreani"
+              ariaLabel="Recargo logístico sobre las tarifas de transportistas externos"
               placeholder="% 0"
               value={draft.markup}
               disabled={inputsDisabled}

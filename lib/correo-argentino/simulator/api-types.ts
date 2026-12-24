@@ -27,6 +27,8 @@ export interface TariffSummary {
   postalCodes: Array<{ postalCode: string; provinceCode: string }>
   /** Creada por el generador automático. */
   automatic: boolean
+  /** Cotizaciones de MiCorreo con las que se armó y las hechas después para comprobarlo. */
+  evidence?: { observations: number; validations: number; exactValidations: number }
 }
 
 export interface OverviewResponse {
@@ -62,6 +64,19 @@ export interface AutoTariffPreview {
   /** Última versión ya generada. unchanged: mismas zonas, importes y parámetros. missingValidations: validaciones de origen que le faltan. */
   existing: { id: string; name: string; versionNumber: number; status: CorreoSimTariffStatus; unchanged: boolean; missingValidations: number } | null
   simulationEnabled: boolean
+  /** Tarifario vigente, el que se reemplazaría al activar. */
+  active: { id: string; name: string; versionNumber: number } | null
+  /** Ya está todo hecho: el generado es el vigente y el simulador está activo. */
+  alreadyActive: boolean
+  /** Versión de la configuración que se está viendo: si cambia antes de confirmar, no se activa. */
+  settingsRowVersion: number
+}
+export interface ActivateAutoTariffResponse extends AutoTariffResponse {
+  settings: { mode: CorreoSimEnabledMode; activeTariffVersionId: string | null; rowVersion: number }
+  /** Tarifario que dejó de ser el vigente (sigue publicado). */
+  replaced: { id: string; name: string; versionNumber: number } | null
+  /** La activación quedó confirmada, pero no se pudieron releer los detalles: alcanza con recargarlos. */
+  detailsPending: boolean
 }
 /** created: false = ya existía y no se creó nada. */
 export interface AutoTariffResponse extends TariffDetailResponse {

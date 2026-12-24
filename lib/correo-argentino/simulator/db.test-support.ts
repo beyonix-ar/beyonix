@@ -11,6 +11,7 @@ import { PGlite } from "@electric-sql/pglite"
 import { testDocument } from "./fixtures.test-support.ts"
 
 export const MIGRATION = "supabase/migrations/20261221120000_correo_argentino_tariff_simulator.sql"
+export const ACTIVATION_MIGRATION = "supabase/migrations/20261224120000_correo_sim_activate_tariff.sql"
 export const read = (path: string) => readFileSync(join(process.cwd(), path), "utf8").replace(/\r\n/g, "\n")
 export const ADMIN = "10000000-0000-4000-8000-000000000001"
 export const SUPER = "10000000-0000-4000-8000-000000000002"
@@ -35,6 +36,7 @@ export async function setup() {
   const db = new PGlite()
   await db.exec(FIXTURE)
   await db.exec(read(MIGRATION))
+  await db.exec(read(ACTIVATION_MIGRATION))
   await db.exec(`insert into public.profiles values
     ('${ADMIN}', 'admin', 'admin@beyonix.test'), ('${SUPER}', 'super_admin', 'super@beyonix.test'),
     ('${OPERATOR}', 'operador', 'op@beyonix.test'), ('${CUSTOMER}', 'cliente', 'cliente@beyonix.test')`)

@@ -10,6 +10,7 @@ import type { CheckoutCarrierProvider, CheckoutShippingProvider } from "../check
 import { quoteLocalDeliveryForDestination } from "../local-delivery.ts"
 import { getLocalDeliverySettings } from "../local-delivery-settings.ts"
 import type { QuoteFailureReason } from "../quote-failure.ts"
+import { newQuoteId, startQuoteTrace, type ObserveStage } from "../quote-trace.ts"
 import { loadLogisticsDocument, type LogisticsSection } from "./config-server.ts"
 import { ALL_QUOTE_CARRIERS, type CarrierQuoteFailure, type CentralQuoteResponse, type LocalQuote } from "./central-quote-types.ts"
 import { toPublicAndreaniOptions, toPublicCorreoOptions } from "./public-options.ts"
@@ -26,10 +27,12 @@ import { filterEnabledModalities, loadLocalAvailability } from "./storefront.ts"
 export const CARRIER_QUOTE_TIMEOUT_MS = 25_000
 
 export interface CentralQuoteDependencies {
-  andreani?: (payload: never, signal: AbortSignal) => Promise<ReturnType<typeof toPublicAndreaniOptions>>
-  correo?: (payload: never, signal: AbortSignal) => Promise<ReturnType<typeof toPublicCorreoOptions>>
+  /** Identifica la consulta en los registros y en la respuesta. */
+  correlationId?: string
+  andreani?: (payload: never, signal: AbortSignal, observe: ObserveStage) => Promise<ReturnType<typeof toPublicAndreaniOptions>>
+  correo?: (payload: never, signal: AbortSignal, observe: ObserveStage) => Promise<ReturnType<typeof toPublicCorreoOptions>>
   correoEnabled?: (signal: AbortSignal) => Promise<boolean>
-  local?: (payload: unknown, signal: AbortSignal) => Promise<LocalQuote | null>
+  local?: (payload: unknown, signal: AbortSignal, observe: ObserveStage) => Promise<LocalQuote | null>
   timeoutMs?: number
 }
 
@@ -87,11 +90,14 @@ const EXPECTED: ReadonlySet<CarrierQuoteFailure> = new Set(["no_coverage", "disa
 /** Lecturas de Transportistas con el cliente de esta consulta: se cancelan con ella. */
 const documentsFrom = (admin: ReturnType<typeof createAdminClient>) => ({ loadDocument: <K extends LogisticsSection>(section: K) => loadLogisticsDocument(section, admin) })
 
-async function quoteLocal(payload: unknown, signal: AbortSignal): Promise<LocalQuote | null> {
+async function quoteLocal(payload: unknown, signal: AbortSignal, observe: ObserveStage): Promise<LocalQuote | null> {
   const request = normalizeCheckoutQuoteRequest(payload)
   const now = new Date()
   const admin = createAdminClient({ signal })
-  const [settings, items] = await Promise.all([getLocalDeliverySettings(admin), loadCheckoutItems(request, admin)])
+  const reading = [getLocalDeliverySettings(admin), loadCheckoutItems(request, admin)] as const
+  observe("settings", reading[0])
+  observe("cart", reading[1])
+  const [settings, items] = await Promise.all(reading)
   const available = await loadLocalAvailability(settings, now, documentsFrom(admin))
   if (!available) return null
   // El subtotal sale del catálogo: el navegador no manda importes.
@@ -104,13 +110,17 @@ async function quoteLocal(payload: unknown, signal: AbortSignal): Promise<LocalQ
  * valen sólo para esta solicitud. Forman parte de la clave de lo ya cotizado:
  * si cambian, no sirve. Crear el pedido y pagar vuelven a leer y validar todo.
  */
-async function quoteAndreani(payload: never, signal: AbortSignal) {
+async function quoteAndreani(payload: never, signal: AbortSignal, observe: ObserveStage) {
   const request = normalizeCheckoutQuoteRequest(payload)
   const admin = createAdminClient({ signal })
-  const [settings, items] = await Promise.all([getSiteSettings({ fresh: true, admin }), loadCheckoutItems(request, admin)])
+  const reading = [getSiteSettings({ fresh: true, admin }), loadCheckoutItems(request, admin)] as const
+  observe("settings", reading[0])
+  observe("cart", reading[1])
+  const [settings, items] = await Promise.all(reading)
   signal.throwIfAborted()
   const quoted = await quoteAndreaniCheckout(payload, {
     signal,
+    observeStage: observe,
     getAndreaniCommercialSettings: async () => settings.andreaniCommercial,
     getShippingSettings: async () => settings.shipping,
     loadItems: async () => items,
@@ -119,8 +129,8 @@ async function quoteAndreani(payload: never, signal: AbortSignal) {
   return toPublicAndreaniOptions(payload, await filterEnabledModalities("andreani", quoted, documentsFrom(admin)))
 }
 
-async function quoteCorreo(payload: never, signal: AbortSignal) {
-  const quoted = await quoteCorreoArgentinoCheckout(payload, { signal })
+async function quoteCorreo(payload: never, signal: AbortSignal, observe: ObserveStage) {
+  const quoted = await quoteCorreoArgentinoCheckout(payload, { signal, observeStage: observe })
   return toPublicCorreoOptions(payload, await filterEnabledModalities("correo_argentino", quoted, documentsFrom(createAdminClient({ signal }))))
 }
 
@@ -130,40 +140,55 @@ export async function quoteAllCarriers(
 ): Promise<CentralQuoteResponse> {
   const timeoutMs = dependencies.timeoutMs ?? CARRIER_QUOTE_TIMEOUT_MS
   const correoEnabled = dependencies.correoEnabled ?? (async (expired: AbortSignal) => (await getPublicCheckoutCarriers({ signal: expired })).correoArgentino)
+  const correlationId = dependencies.correlationId ?? newQuoteId()
   const failed = (provider: CheckoutShippingProvider, error: unknown) => {
     const status = classifyCarrierFailure(provider, error)
     if (!EXPECTED.has(status)) console.warn("CENTRAL_QUOTE_CARRIER_FAILED", { provider, status })
     return status
   }
   /** `null` = deshabilitado. */
-  const run = async <T>(provider: CheckoutCarrierProvider, work: (signal: AbortSignal) => Promise<T[] | null>) => {
+  const run = async <T>(provider: CheckoutCarrierProvider, work: (signal: AbortSignal, observe: ObserveStage) => Promise<T[] | null>) => {
     if (!carriers.includes(provider)) return { status: "not_requested" as const, options: [] }
+    const trace = startQuoteTrace(provider, correlationId)
     try {
-      const options = await withTimeout(work, timeoutMs, signal)
-      if (options === null) return { status: "disabled" as const, options: [] }
-      return options.length ? { status: "quoted" as const, options } : { status: "no_coverage" as const, options: [] }
+      const options = await withTimeout((expired) => work(expired, trace.observe), timeoutMs, signal)
+      const status = options === null ? "disabled" as const : options.length ? "quoted" as const : "no_coverage" as const
+      trace.finish(status)
+      return { status, options: options ?? [] }
     } catch (error) {
-      if (signal?.aborted) throw error
-      return { status: failed(provider, error), options: [] }
+      if (signal?.aborted) {
+        trace.finish("cancelled", error)
+        throw error
+      }
+      const status = failed(provider, error)
+      trace.finish(status, error)
+      return { status, options: [] }
     }
   }
   const runLocal = async (): Promise<CentralQuoteResponse["beyonix"]> => {
     const without = { price: null, listPrice: null, freeThreshold: null, promise: null }
     if (!carriers.includes("beyonix")) return { status: "not_requested", ...without }
+    const trace = startQuoteTrace("beyonix", correlationId)
     try {
-      const quote = await withTimeout((expired) => (dependencies.local ?? quoteLocal)(payload, expired), timeoutMs, signal)
+      const quote = await withTimeout((expired) => (dependencies.local ?? quoteLocal)(payload, expired, trace.observe), timeoutMs, signal)
+      trace.finish(quote ? "quoted" : "no_coverage")
       return quote ? { status: "quoted", ...quote } : { status: "no_coverage", ...without }
     } catch (error) {
-      if (signal?.aborted) throw error
-      return { status: failed("beyonix", error), ...without }
+      if (signal?.aborted) {
+        trace.finish("cancelled", error)
+        throw error
+      }
+      const status = failed("beyonix", error)
+      trace.finish(status, error)
+      return { status, ...without }
     }
   }
   const [andreani, correoArgentino, beyonix] = await Promise.all([
-    run("andreani", (expired) => (dependencies.andreani ?? quoteAndreani)(payload, expired)),
-    run("correo_argentino", async (expired) => {
+    run("andreani", (expired, observe) => (dependencies.andreani ?? quoteAndreani)(payload, expired, observe)),
+    run("correo_argentino", async (expired, observe) => {
       if (!(await correoEnabled(expired))) return null
       expired.throwIfAborted()
-      return (dependencies.correo ?? quoteCorreo)(payload, expired)
+      return (dependencies.correo ?? quoteCorreo)(payload, expired, observe)
     }),
     runLocal(),
   ])

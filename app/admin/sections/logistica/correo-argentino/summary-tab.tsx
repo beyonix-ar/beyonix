@@ -2,10 +2,10 @@
 
 import { AlertTriangle, Calculator, FileStack, MapPinned, Scale } from "lucide-react"
 
-import { AdminButton, AdminEmptyState, AdminSection, AdminStatCard } from "@/app/admin/components/admin-controls"
+import { AdminButton, AdminEmptyState, AdminInfoBlock, AdminSection, AdminStatCard } from "@/app/admin/components/admin-controls"
+import { useConfirmDialog } from "@/app/admin/components/confirm-dialog"
 import { formatDeviation } from "@/lib/correo-argentino/simulator/calibration"
-import { CORREO_SIM_MODE_LABELS } from "@/lib/correo-argentino/simulator/types"
-import { formatBp, formatDateTime, formatDate } from "./correo-sim-client"
+import { adminJson, formatBp, formatDateTime, formatDate, SIM_API } from "./correo-sim-client"
 import { StatusBadge } from "./sim-ui"
 import { AutoTariff, type AutoTariffProps } from "./auto-tariff"
 
@@ -19,53 +19,80 @@ function TextValue({ children }: { children: string }) {
 }
 
 export function SummaryTab({ overview, onNavigate, onReady, onChanged }: AutoTariffProps) {
-  const active = overview.tariffs.find((tariff) => tariff.id === overview.settings.activeTariffVersionId) ?? null
-  const { observations } = overview
+  const [confirmDialog, ask] = useConfirmDialog()
+  const { observations, settings } = overview
+  const active = overview.tariffs.find((tariff) => tariff.id === settings.activeTariffVersionId) ?? null
+  const enabled = settings.mode === "simulation"
+
+  const toggle = () => ask({
+    title: enabled ? "Desactivar el simulador" : "Activar el simulador",
+    confirmLabel: enabled ? "Desactivar" : "Activar",
+    busyLabel: "Guardando…",
+    tone: enabled ? "destructive" : "primary",
+    description: enabled
+      ? "Administración deja de ver precios de Correo Argentino. Los tarifarios y las simulaciones guardadas se conservan."
+      : "Habilita las cotizaciones de prueba para administración. La tienda no cambia y Correo Argentino sigue sin venderse.",
+    action: async () => {
+      await adminJson(`${SIM_API}/settings`, { method: "PUT", body: JSON.stringify({ mode: enabled ? "disabled" : "simulation", activeTariffVersionId: settings.activeTariffVersionId, expectedRowVersion: settings.rowVersion }) })
+      await onChanged()
+    },
+  })
+
   return (
     <>
-      <AdminSection title="Tarifario PAQ.AR Clásico desde Rosario 17" compact description="Zonas, escalones, importes y parámetros listos a partir de cotizaciones reales de MiCorreo. Lo revisás antes de guardar."
-        actions={<AutoTariff overview={overview} onReady={onReady} onChanged={onChanged} onNavigate={onNavigate} />} />
+      {confirmDialog}
+      <AdminInfoBlock tone="neutral" data-commercial-status="disabled"><strong className="text-white">Correo Argentino no se vende en la tienda.</strong> Todo lo de esta sección es una simulación para administración.</AdminInfoBlock>
+
+      <div className="flex flex-wrap gap-2">
+        <AdminButton variant="primary" icon={<Calculator className="size-4" />} onClick={() => onNavigate("simulador")}>Simular un envío</AdminButton>
+        <AdminButton icon={<FileStack className="size-4" />} onClick={() => onNavigate("tarifas")}>Administrar tarifas</AdminButton>
+        <AdminButton variant="ghost" onClick={toggle}>{enabled ? "Desactivar simulador" : "Activar simulador"}</AdminButton>
+      </div>
+
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <AdminStatCard
-          title="Estado del módulo"
-          value={<TextValue>{CORREO_SIM_MODE_LABELS[overview.settings.mode]}</TextValue>}
-          tone={overview.settings.mode === "simulation" ? "success" : "neutral"}
-          helper={`Actualizado ${formatDateTime(overview.settings.updatedAt)}`}
+          title="Simulador"
+          value={<TextValue>{enabled ? "Activo" : "Desactivado"}</TextValue>}
+          tone={enabled ? "success" : "neutral"}
+          helper={enabled ? "Sólo para administración" : "Se calcula el armado, sin precios"}
           icon={<Calculator className="size-4" />}
         />
         <AdminStatCard
-          title="Tarifa vigente"
-          value={<TextValue>{active ? `${active.name} · v${active.versionNumber}` : "Sin seleccionar"}</TextValue>}
-          helper={active ? `Vigencia ${formatDate(active.validFrom)}${active.validUntil ? ` a ${formatDate(active.validUntil)}` : " · sin vencimiento"} · actualizada ${formatDateTime(active.updatedAt)}` : "Elegila en Configuración"}
+          title="Tarifario vigente"
+          value={<TextValue>{active ? `${active.name} · v${active.versionNumber}` : "Sin elegir"}</TextValue>}
+          helper={active ? `Valores del ${formatDate(active.validFrom)} · actualizado ${formatDateTime(active.updatedAt)}` : "Generá uno y activalo desde acá"}
           icon={<FileStack className="size-4" />}
         />
         <AdminStatCard
-          title="Zonas y tarifas"
-          value={<TextValue>{active ? `${active.zones} zonas · ${active.rates} tarifas` : "—"}</TextValue>}
-          helper={active ? `${active.geoRules} reglas geográficas` : "Sin tarifa vigente"}
+          title="Cobertura"
+          value={<TextValue>{active ? `${active.postalCodes.length} ${active.postalCodes.length === 1 ? "destino" : "destinos"}` : "—"}</TextValue>}
+          helper={active ? `${active.zones} zonas · ${active.rates} tarifas` : "Sin tarifario vigente"}
           icon={<MapPinned className="size-4" />}
         />
         <AdminStatCard
-          title="Simulaciones guardadas"
-          value={overview.simulationsCount}
-          helper={observations.count > 0
-            ? `${observations.count} observaciones · desvío medio ${formatDeviation(observations.meanDeviationBp ?? 0)} · error abs. medio ${formatBp(observations.meanAbsolutePercentErrorBp)}`
-            : "Sin observaciones de MiCorreo todavía"}
+          title="Respaldo"
+          value={<TextValue>{active?.evidence?.observations ? `${active.evidence.observations} cotizaciones` : "—"}</TextValue>}
+          helper={active?.evidence?.validations ? `${active.evidence.exactValidations} de ${active.evidence.validations} validaciones independientes coinciden` : "Sin validaciones independientes"}
           icon={<Scale className="size-4" />}
         />
       </div>
 
       {overview.warnings.length > 0 ? (
-        <AdminSection title="Advertencias" eyebrow="Configuración" compact>
-          <ul className="space-y-2">
-            {overview.warnings.map((warning) => (
-              <li key={warning} className="flex items-start gap-2 text-sm text-amber-200"><AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />{warning}</li>
-            ))}
-          </ul>
-        </AdminSection>
+        <ul className="space-y-2" aria-label="Advertencias">
+          {overview.warnings.map((warning) => (
+            <li key={warning} className="flex items-start gap-2 text-sm text-amber-200"><AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />{warning}</li>
+          ))}
+        </ul>
       ) : null}
 
-      <AdminSection title="Versiones de tarifa" eyebrow="Tarifario" compact actions={<AdminButton size="sm" onClick={() => onNavigate("tarifas")}>Gestionar tarifas</AdminButton>}>
+      <AdminSection title="Generar tarifario" compact description="PAQ.AR Clásico a domicilio desde Rosario 17, con cotizaciones reales de MiCorreo. Lo revisás antes de guardar o activar."
+        actions={<AutoTariff overview={overview} onReady={onReady} onChanged={onChanged} onNavigate={onNavigate} />} />
+
+      <details className="rounded-2xl border border-white/10 bg-white/3 p-4" data-summary-versions>
+        <summary className="text-sm font-black text-white hover:text-beyonix-cyan">Versiones y simulaciones guardadas</summary>
+        <p className="mb-3 mt-3 text-sm text-white/65">{overview.simulationsCount} simulaciones guardadas. {observations.count > 0
+          ? `${observations.count} comparadas con MiCorreo: desvío medio ${formatDeviation(observations.meanDeviationBp ?? 0)}, error absoluto medio ${formatBp(observations.meanAbsolutePercentErrorBp)}.`
+          : "Ninguna comparada con MiCorreo todavía."}</p>
         {overview.tariffs.length === 0 ? (
           <AdminEmptyState
             icon={<FileStack className="size-6" />}
@@ -95,7 +122,7 @@ export function SummaryTab({ overview, onNavigate, onReady, onChanged }: AutoTar
             </table>
           </div>
         )}
-      </AdminSection>
+      </details>
     </>
   )
 }

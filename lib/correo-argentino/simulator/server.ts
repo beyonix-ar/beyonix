@@ -67,7 +67,7 @@ const DB_ERRORS: Array<{ match: RegExp; status: number; message: string }> = [
   { match: /CORREO_SIM_MODE_LOCKED/, status: 403, message: "Los modos Manual y API están bloqueados en esta etapa." },
   { match: /CORREO_SIM_VERSION_CONFLICT/, status: 409, message: "Otra persona modificó estos datos. Recargá antes de guardar." },
   { match: /IDEMPOTENCY_PAYLOAD_MISMATCH/, status: 409, message: "La solicitud repetida no coincide con la original." },
-  { match: /CORREO_SIM_DISABLED/, status: 409, message: "El simulador está desactivado. Activalo en Configuración." },
+  { match: /CORREO_SIM_DISABLED/, status: 409, message: "El simulador está desactivado. Activalo en Resumen." },
   { match: /CORREO_SIM_TARIFF_NOT_FOUND|CORREO_SIM_SIMULATION_NOT_FOUND/, status: 404, message: "No se encontró el registro." },
   { match: /CORREO_SIM_TARIFF_NOT_DRAFT|CORREO_SIM_TARIFF_IMMUTABLE/, status: 409, message: "Una versión publicada o archivada no se puede modificar. Creá una nueva versión." },
   { match: /CORREO_SIM_TARIFF_NOT_PUBLISHED/, status: 409, message: "Sólo se guardan simulaciones con tarifas publicadas." },
@@ -369,7 +369,7 @@ export type ServerQuote =
 export async function runServerQuote(admin: SupabaseAdmin, request: QuoteRequest): Promise<ServerQuote> {
   const settings = await loadSettings(admin)
   if (settings.mode !== "simulation") {
-    return { ok: false, response: Response.json({ error: "El simulador está desactivado. Activalo en Configuración." }, { status: 409, headers: NO_STORE }) }
+    return { ok: false, response: Response.json({ error: "El simulador está desactivado. Activalo en Resumen." }, { status: 409, headers: NO_STORE }) }
   }
   const tariff = await loadTariff(admin, request.tariffId)
   if (!tariff) return { ok: false, response: Response.json({ error: "No se encontró la tarifa." }, { status: 404, headers: NO_STORE }) }

@@ -26,6 +26,7 @@ import {
   type CheckoutQuoteItemInput,
 } from "../cart/checkout-shipping-items.ts"
 import { normalizeCheckoutQuoteBindingAddress } from "../cart/checkout-shipping-binding.ts"
+import type { PostalCodeLookup } from "../validation/postal-code-lookup.ts"
 import type { AndreaniBranchWithDistance } from "./types.ts"
 
 export type { CheckoutQuoteItemInput }
@@ -33,6 +34,8 @@ export type { CheckoutQuoteItemInput }
 export interface CheckoutLocalityOption {
   id: string
   name: string
+  /** Departamentos donde se repite el nombre; sólo si son varios. */
+  departments?: string[]
 }
 
 export interface CheckoutPostalCodeResult {
@@ -108,6 +111,11 @@ interface CacheEntry<T> {
   promise: Promise<T>
   expiresAt: number | null
   value?: T
+  controller: AbortController
+  /** Quienes esperan y pueden desistir. */
+  waiting: number
+  /** Alguien la pidió sin `signal` (precarga, catálogos): no se cancela. */
+  pinned: boolean
 }
 
 // Catálogos de localidades/CP: ya cacheados 24h server-side
@@ -149,12 +157,11 @@ function readFresh<T>(
 
 /**
  * Ejecuta `loader` una única vez por clave y comparte la Promise entre
- * todos los consumidores concurrentes (dedupe). Deliberadamente NO acepta
- * un `AbortSignal` por consumidor: la vida de la request compartida es
- * independiente de que un consumidor particular deje de necesitarla -- solo
- * el timeout interno (`timeoutMs`) puede terminarla. Un consumidor que
- * quiere dejar de esperar simplemente ignora la promesa (ver los efectos de
- * checkout, que usan un contador de generación en vez de abortar).
+ * todos los consumidores concurrentes (dedupe). Sin `consumer`, sólo el
+ * timeout interno (`timeoutMs`) puede terminarla. Con `consumer`, la request
+ * se cancela cuando desistieron TODOS los que la esperaban: se decide en una
+ * microtarea, así un efecto que se vuelve a ejecutar con la misma clave la
+ * retoma en vez de repetirla.
  */
 function loadWithCache<T>(
   cache: Map<string, CacheEntry<T>>,
@@ -162,9 +169,26 @@ function loadWithCache<T>(
   ttlMs: number | null,
   timeoutMs: number,
   loader: (signal: AbortSignal) => Promise<T>,
+  consumer?: AbortSignal,
 ): Promise<T> {
+  const join = (entry: CacheEntry<T>) => {
+    if (!consumer) {
+      entry.pinned = true
+      return entry.promise
+    }
+    entry.waiting += 1
+    consumer.addEventListener("abort", () => {
+      entry.waiting -= 1
+      queueMicrotask(() => {
+        if (entry.pinned || entry.waiting > 0 || entry.value !== undefined || cache.get(key) !== entry) return
+        cache.delete(key)
+        entry.controller.abort()
+      })
+    }, { once: true })
+    return entry.promise
+  }
   const cached = readFresh(cache, key)
-  if (cached) return cached.promise
+  if (cached) return join(cached)
 
   const controller = new AbortController()
   const timer = setTimeout(() => controller.abort(), timeoutMs)
@@ -172,6 +196,9 @@ function loadWithCache<T>(
   const entry: CacheEntry<T> = {
     promise,
     expiresAt: ttlMs === null ? null : Date.now() + ttlMs,
+    controller,
+    waiting: 0,
+    pinned: false,
   }
   cache.set(key, entry)
 
@@ -185,7 +212,7 @@ function loadWithCache<T>(
       if (cache.get(key) === entry) cache.delete(key)
     })
 
-  return promise
+  return join(entry)
 }
 
 function peek<T>(cache: Map<string, CacheEntry<T>>, key: string): T | null {
@@ -445,6 +472,42 @@ export function peekPostalCodesForLocality(
   return peek(postalCodeCache, cacheKey)
 }
 
+const destinationLookupCache = new Map<string, { value: PostalCodeLookup; expiresAt: number }>()
+
+function isPostalDestination(value: unknown): value is { province: string; locality: string } {
+  return typeof value === "object" && value !== null &&
+    typeof Reflect.get(value, "province") === "string" && typeof Reflect.get(value, "locality") === "string"
+}
+
+/**
+ * Destinos de un código postal completo. A diferencia de los catálogos de
+ * arriba, cada búsqueda es de quien escribe: `signal` la cancela de verdad
+ * cuando el código cambia. Sólo se guardan las respuestas correctas.
+ */
+export async function getDestinationsByPostalCode(postalCode: string, signal: AbortSignal): Promise<PostalCodeLookup> {
+  const cached = destinationLookupCache.get(postalCode)
+  if (cached && cached.expiresAt > Date.now()) return cached.value
+
+  const fallback = "No pudimos buscar el código postal."
+  let response: Response
+  try {
+    response = await fetch(`/api/andreani/destinos?cp=${encodeURIComponent(postalCode)}`, { signal })
+  } catch (error) {
+    throw toCatalogError(error, fallback)
+  }
+  const value = await parseCatalogResponse<PostalCodeLookup>(
+    response,
+    ({ provinces, matches, complete }) =>
+      Array.isArray(provinces) && provinces.every((item): item is string => typeof item === "string") &&
+      Array.isArray(matches) && matches.every(isPostalDestination) && typeof complete === "boolean"
+        ? { postalCode, provinces, matches, complete }
+        : null,
+    fallback,
+  )
+  destinationLookupCache.set(postalCode, { value, expiresAt: Date.now() + TERRITORIAL_CACHE_TTL_MS })
+  return value
+}
+
 /**
  * Cotización real para el destino/carrito exactos: siempre pasa por
  * `/api/andreani/cotizar` (server-side, firmada). Reutiliza una request en
@@ -456,6 +519,7 @@ export function peekPostalCodesForLocality(
  */
 export function getShippingQuoteOptions(
   input: CheckoutQuoteDestinationInput,
+  consumer?: AbortSignal,
 ): Promise<CheckoutQuoteRawOption[]> {
   const key = buildShippingQuoteCacheKey(input)
 
@@ -495,6 +559,7 @@ export function getShippingQuoteOptions(
         "No pudimos calcular el envío.",
       )
     },
+    consumer,
   )
 }
 
@@ -526,6 +591,7 @@ export function resetCheckoutQuoteClientStateForTests() {
   postalCodeCache.clear()
   quoteCache.clear()
   correoArgentinoQuoteCache.clear()
+  destinationLookupCache.clear()
 }
 
 /**
@@ -535,6 +601,7 @@ export function resetCheckoutQuoteClientStateForTests() {
  */
 export function getCorreoArgentinoQuoteOptions(
   input: CheckoutQuoteDestinationInput,
+  consumer?: AbortSignal,
 ): Promise<CorreoArgentinoQuoteRawOption[]> {
   return loadWithCache(
     correoArgentinoQuoteCache,
@@ -566,6 +633,7 @@ export function getCorreoArgentinoQuoteOptions(
         "No pudimos calcular el envío.",
       )
     },
+    consumer,
   )
 }
 

@@ -9,7 +9,7 @@ import { CORREO_SIM_MODE_LABELS, CORREO_SIM_MODES, type CorreoSimEnabledMode } f
 import { adminJson, errorMessage, SIM_API } from "./correo-sim-client"
 import { usePendingSource } from "./pending-changes"
 
-const SETTINGS_SCOPE = ["configuracion"] as const
+const SETTINGS_SCOPE = ["integracion"] as const
 
 const MODE_HELP: Record<(typeof CORREO_SIM_MODES)[number], string> = {
   disabled: "No se cotiza ni se guardan simulaciones. Las tarifas siguen editables.",

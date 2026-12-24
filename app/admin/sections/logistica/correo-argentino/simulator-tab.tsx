@@ -24,6 +24,7 @@ import {
   planSession,
   scenarioKind,
   type ManualFields,
+  type PackageDraft,
   type PolicyField,
   type PolicyState,
   type ScenarioKind,
@@ -86,7 +87,7 @@ interface InContext<T> { context: string; value: T }
 /** Transición que descarta datos cargados: se aplica sólo si el administrador confirma. */
 interface PendingTransition { losses: string[]; run: () => void }
 
-export function SimulatorTab({ overview, onSaved, readyTariff = null, onEvidenceSaved = onSaved }: { overview: OverviewResponse; onSaved: () => Promise<void>; readyTariff?: { id: string; at: number } | null; onEvidenceSaved?: () => Promise<void> }) {
+export function SimulatorTab({ overview, onSaved, readyTariff = null, onEvidenceSaved = onSaved, packageDraft = null }: { overview: OverviewResponse; onSaved: () => Promise<void>; readyTariff?: { id: string; at: number } | null; onEvidenceSaved?: () => Promise<void>; /** Armado calculado arriba, listo para guardar o comparar. */ packageDraft?: PackageDraft | null }) {
   const today = overview.today
   const selectable = overview.tariffs.filter((tariff) => tariff.status !== "archived")
   const [tariffId, setTariffId] = useState(readyTariff?.id ?? defaultTariffId(overview) ?? "")
@@ -308,8 +309,14 @@ export function SimulatorTab({ overview, onSaved, readyTariff = null, onEvidence
 
   return (
     <div className="space-y-5">
-      {disabled ? <AdminInfoBlock tone="warning">El simulador está desactivado. Activalo en la pestaña Configuración para cotizar.</AdminInfoBlock> : null}
-      {selectable.length === 0 ? <AdminInfoBlock tone="warning">No hay tarifas para simular. Creá y completá una en la pestaña Tarifas.</AdminInfoBlock> : null}
+      {disabled ? <AdminInfoBlock tone="warning">El simulador está desactivado. Activalo en Resumen para cotizar y guardar.</AdminInfoBlock> : null}
+      {packageDraft ? (
+        <div className="flex flex-wrap items-center gap-3">
+          <AdminButton variant="primary" size="sm" icon={<PackagePlus className="size-3.5" />} onClick={() => apply({ type: "load_package", draft: packageDraft }, () => setTariffId(packageDraft.tariffId))}>Usar el armado de arriba</AdminButton>
+          <p className="text-sm text-white/70">Trae sus productos, medidas, peso y destino para guardarlo o compararlo con MiCorreo.</p>
+        </div>
+      ) : null}
+      {selectable.length === 0 ? <AdminInfoBlock tone="warning">No hay tarifas para simular. Generá o cargá una en Tarifas.</AdminInfoBlock> : null}
 
       <AdminSection title="Parámetros" eyebrow="Simulación" compact actions={<div className="flex flex-wrap gap-2"><AdminButton size="sm" variant="ghost" icon={<FilePlus2 className="size-3.5" />} onClick={resetAll}>Nueva simulación</AdminButton><AdminButton size="sm" variant="ghost" onClick={() => apply({ type: "load_reference" })}>Cargar caso Rosario → CABA (MiCorreo 21/12/2026)</AdminButton></div>}>
         <p className="mb-3 text-sm text-white/70" data-scenario-kind={kind}>Modalidad: <strong className="text-white">{KIND_LABELS[kind]}</strong>{scenario.referenceCase ? " · caso de referencia" : ""}</p>

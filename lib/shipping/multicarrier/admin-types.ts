@@ -1,5 +1,7 @@
 import type { AnnouncementBarConfig } from "../../announcements/announcement-bar.ts"
 import type { CheckoutShippingProvider } from "../checkout-shipping-options.ts"
+import type { ShippingBreakdown } from "../shipping-breakdown.ts"
+import type { CarrierIssue } from "./carrier-issues.ts"
 import type { CarrierQuoteFailure } from "./central-quote-types.ts"
 import type { LocalDeliverySettings } from "../local-delivery.ts"
 import type { LocalDeliverySchedule } from "../local-delivery-schedule.ts"
@@ -36,13 +38,15 @@ export interface PreviewRequest {
   schedule: LocalDeliverySchedule
 }
 
-export interface PreviewCarrier { provider: CheckoutShippingProvider; status: "quoted" | CarrierQuoteFailure; message: string }
+export interface PreviewCarrier { provider: CheckoutShippingProvider; status: "quoted" | CarrierQuoteFailure; message: string; /** Qué falta resolver; null si cotizó. */ issue: CarrierIssue | null }
 export interface PreviewBranch { id: string; nombre: string; direccion: string; localidad: string | null; codigoPostal: string | null; quoteToken: string }
 export interface PreviewResponse {
   productsTotal: number
   /** Descuento por transferencia sobre los productos (0 con Mercado Pago). */
   paymentDiscount: number
   options: ShippingOptionInput[]
+  /** Cálculo interno de cada opción, por clave. Sólo Admin: nunca forma parte de la cotización pública. */
+  breakdowns: Record<string, ShippingBreakdown>
   branches: Record<string, PreviewBranch[]>
   carriers: PreviewCarrier[]
   local: { usual: string; sameDay: string | null } | null

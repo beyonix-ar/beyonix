@@ -36,6 +36,7 @@ import {
   roundShippingToNearestTen,
   splitAmountByWeights,
 } from "../shipping/shipping-pricing.ts"
+import type { ObserveStage } from "../shipping/quote-trace.ts"
 import {
   getShippingQuoteSettings,
   type ShippingQuoteSettings,
@@ -144,7 +145,10 @@ export function toAndreaniTariffPackages(parcels: readonly AndreaniParcelPackage
 
 /** Opción cotizada con su desglose interno (no viaja al navegador en claro). */
 export type InternalAndreaniCheckoutQuoteOption = AndreaniCheckoutQuoteOption &
-  Pick<CheckoutShippingQuoteOption, "pricing" | "estimate">
+  Pick<CheckoutShippingQuoteOption, "pricing" | "estimate"> & {
+    /** Peso facturable total que informó Andreani (`pesoAforado`, en gramos); null si no es un número. Sólo Admin. */
+    chargeableWeightG: number | null
+  }
 
 interface CheckoutQuoteConfig {
   environment: "QA" | "PROD"
@@ -155,6 +159,8 @@ interface CheckoutQuoteConfig {
 }
 
 interface CheckoutQuoteDependencies {
+  /** Seguimiento técnico: mira cada paso sin modificarlo. */
+  observeStage?: ObserveStage
   env?: NodeJS.ProcessEnv
   loadItems?: (
     request: AndreaniCheckoutQuoteRequest,
@@ -831,7 +837,7 @@ export async function quoteAndreaniCheckout(
   rawRequest: unknown,
   dependencies: CheckoutQuoteDependencies = {},
 ) {
-  const { signal: consumer } = dependencies
+  const { signal: consumer, observeStage } = dependencies
   const getCommercialSettings =
     dependencies.getAndreaniCommercialSettings ??
     (() => getAndreaniCommercialSettings(createAdminClient({ signal: consumer })))
@@ -972,6 +978,10 @@ export async function quoteAndreaniCheckout(
     authenticationPromise.catch(() => {})
     branchesPromise.catch(() => {})
 
+    observeStage?.("destination", validateDestinationPromise)
+    observeStage?.("branches", branchesPromise)
+    observeStage?.("authentication", authenticationPromise)
+
     // Recién acá se espera la validación: es la única que debe bloquear
     // antes de tocar la base de datos o cotizar, para no gastar ese trabajo
     // en un destino que va a resultar inválido.
@@ -985,6 +995,7 @@ export async function quoteAndreaniCheckout(
         return items
       })
     const packagePromise = itemsPromise.then(aggregateAndreaniPackage)
+    observeStage?.("cart", packagePromise)
     // Mismo subtotal (misma fórmula que calculateCartTotals, la que usa
     // checkout-order-creation) que se firma en el quoteToken como el importe
     // final aceptado -- si cambia entre esta cotización y la creación de la
@@ -1029,7 +1040,9 @@ export async function quoteAndreaniCheckout(
           // devuelve la suma de la tarifa de cada uno.
           bultos: toAndreaniTariffPackages(packageData.parcels),
         }
-        const response = await quote(tariffRequest)
+        const tariff = quote(tariffRequest)
+        observeStage?.("tariff", tariff)
+        const response = await tariff
         signal.throwIfAborted()
         const providerAmount = readAndreaniTariffAmount(response)
         await (dependencies.recordQuote ?? recordAndreaniQuoteSnapshot)({
@@ -1039,7 +1052,8 @@ export async function quoteAndreaniCheckout(
           response,
         })
         mark(`tarifa_${type}`, tariffStart)
-        return { type, providerAmount, packageData }
+        const chargeable = Number(response.pesoAforado)
+        return { type, providerAmount, packageData, chargeableWeightG: Number.isFinite(chargeable) && chargeable > 0 ? chargeable : null }
       } catch (error) {
         mark(`tarifa_${type}`, tariffStart)
         if (
@@ -1065,12 +1079,14 @@ export async function quoteAndreaniCheckout(
       type: AndreaniCheckoutQuoteOption["type"]
       providerAmount: number
       packageData: AggregatedAndreaniPackage
+      chargeableWeightG: number | null
     }): Promise<InternalAndreaniCheckoutQuoteOption> => {
       const breakdown = buildShippingPriceBreakdown(quoted.providerAmount, markupBasisPoints)
       const price = fromCents(breakdown.logisticsCents)
       const { estimate } = quoted.packageData
       return {
         type: quoted.type,
+        chargeableWeightG: quoted.chargeableWeightG,
         price,
         costCharged: calculateCustomerShippingCost(
           await productsTotalPromise,

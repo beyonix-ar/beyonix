@@ -3,6 +3,7 @@
 
 import { Suspense, useCallback, useEffect, useRef, useState } from "react"
 import type { InputHTMLAttributes } from "react"
+import { flushSync } from "react-dom"
 import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 import {
@@ -26,6 +27,7 @@ import { BeyonixLogoLink } from "@/components/beyonix-logo-link"
 import { ArgentinaPhoneInput } from "@/components/phone/argentina-phone-input"
 import { PasswordRequirements } from "@/components/password-requirements"
 import { GeographicSelect } from "@/components/checkout/geographic-select"
+import { PostalCodeMessages, PostalCodeSuggestions } from "@/components/checkout/postal-code-assist"
 import { useAuth, type RegisterResult } from "@/context/auth-context"
 import { useBackNavigation } from "@/hooks/use-back-navigation"
 import { useTerritorialSelector } from "@/hooks/use-territorial-selector"
@@ -362,6 +364,7 @@ function LoginContent() {
   const [floor, setFloor] = useState("")
   const [apartment, setApartment] = useState("")
   const territorial = useTerritorialSelector()
+  const postalCodeAnchorRef = useRef<HTMLDivElement>(null)
   const [phone, setPhone] = useState("")
   const [password, setPassword] = useState("")
   const [confirmPassword, setConfirmPassword] = useState("")
@@ -397,6 +400,8 @@ function LoginContent() {
     value: string
   } | null>(null)
   const submitInFlight = useRef(false)
+  // Registro que espera la comprobación del domicilio: se descarta al cambiar de pestaña.
+  const registerWaiting = useRef(false)
   // pointerdown sobre "Crear cuenta" ocurre antes del blur del campo activo.
   const submitPressInProgress = useRef(false)
 
@@ -690,7 +695,11 @@ function LoginContent() {
   }
 
   const handleModeChange = (nextMode: "login" | "register") => {
+    // Cuenta recién creada: la pantalla ya está por cambiar sola.
+    if (registerRedirectTimeout.current !== null) return
+
     setMode(nextMode)
+    registerWaiting.current = false
     setError("")
     setSuccess("")
     setRegisterSubmitAttempted(false)
@@ -706,10 +715,6 @@ function LoginContent() {
     setRedirecting(false)
     navigationStarted.current = false
     confirmationCompletionStarted.current = false
-    if (registerRedirectTimeout.current) {
-      window.clearTimeout(registerRedirectTimeout.current)
-      registerRedirectTimeout.current = null
-    }
     // La URL refleja el modo visible (recargar o compartir el link muestra el
     // mismo formulario) y conserva el regreso seguro (?redirect=). `replace`:
     // cambiar de pestaña no apila entradas en el historial.
@@ -844,6 +849,11 @@ function LoginContent() {
       return
     }
 
+    const form = e.currentTarget as HTMLFormElement
+    registerWaiting.current = true
+    if (territorial.resumeAfterPostalLookup(() => { if (registerWaiting.current) form.requestSubmit() })) return
+    registerWaiting.current = false
+
     // Todos los errores en una sola pasada, cada uno junto a su campo.
     const registerSubmitErrors = validateRegisterFields(registerValues)
     const firstInvalidField = getFirstFieldError(registerSubmitErrors, REGISTER_FIELD_ORDER)
@@ -880,7 +890,8 @@ function LoginContent() {
         "No pudimos conectarnos para crear la cuenta. Revisá tu conexión e intentá nuevamente; tus datos siguen cargados.",
     }))
 
-    submitInFlight.current = false
+    // Con la cuenta creada sigue bloqueado hasta salir de la pantalla: sólo un error habilita otro intento.
+    if (!result.ok) submitInFlight.current = false
     setLoading(false)
 
     if (!result.ok && result.field) {
@@ -899,31 +910,37 @@ function LoginContent() {
       return
     }
 
-    if (result.requiresConfirmation) {
-      const normalizedEmail = email.trim().toLowerCase()
-
-      setSuccess("Cuenta creada con éxito!")
-      registerRedirectTimeout.current = window.setTimeout(() => {
-        setConfirmationEmail(normalizedEmail)
-        setConfirmationUserId(result.pendingUserId ?? "")
-        setConfirmationHandoff(result.confirmationHandoff ?? "")
-        setConfirmationValidated(false)
-        confirmationCompletionStarted.current = false
-        setMode("login")
-        window.history.replaceState(
-          null,
-          "",
-          buildLoginHref(redirect, { "verificar-email": normalizedEmail })
-        )
-        registerRedirectTimeout.current = null
-      }, 900)
-      return
-    }
+    const normalizedEmail = email.trim().toLowerCase()
+    const { requiresConfirmation } = result
 
     setSuccess("Cuenta creada con éxito!")
     registerRedirectTimeout.current = window.setTimeout(() => {
-      router.replace(redirect)
+      // El bloqueo se libera recién con el formulario de registro fuera de la
+      // pantalla: antes, un envío entre el aviso y el render repetía el alta.
+      flushSync(() => {
+        setMode("login")
+        if (requiresConfirmation) {
+          setConfirmationEmail(normalizedEmail)
+          setConfirmationUserId(result.pendingUserId ?? "")
+          setConfirmationHandoff(result.confirmationHandoff ?? "")
+          setConfirmationValidated(false)
+        } else {
+          setIdentifier(normalizedEmail)
+          setPassword("")
+          setConfirmPassword("")
+          setSuccess("Tu cuenta ya está creada. Iniciá sesión para continuar.")
+        }
+      })
+      confirmationCompletionStarted.current = false
+      submitInFlight.current = false
       registerRedirectTimeout.current = null
+      // La URL deja de pedir el registro acá: no es un "atrás" que deba limpiar el aviso.
+      lastRequestedMode.current = null
+      window.history.replaceState(
+        null,
+        "",
+        buildLoginHref(redirect, requiresConfirmation ? { "verificar-email": normalizedEmail } : {})
+      )
     }, 900)
   }
 
@@ -1396,6 +1413,51 @@ function LoginContent() {
                   </div>
                   <div className="grid gap-2.5 md:grid-cols-2">
                     <div>
+                      <label htmlFor={REGISTER_FIELD_INPUT_IDS.postalCode} className="mb-1.5 block text-xs font-semibold text-white/72">
+                        Código postal*
+                      </label>
+                      <div ref={postalCodeAnchorRef} className="relative">
+                        <input
+                          id={REGISTER_FIELD_INPUT_IDS.postalCode}
+                          name="cpDestino"
+                          type="tel"
+                          aria-label="Código postal"
+                          aria-invalid={getVisibleRegisterError("postalCode") ? true : undefined}
+                          aria-describedby={describedBy(REGISTER_FIELD_INPUT_IDS.postalCode, "manual", getVisibleRegisterError("postalCode"))}
+                          required
+                          inputMode="numeric"
+                          value={territorial.postalCode}
+                          onChange={(event) =>
+                            territorial.handlePostalCodeChange(event.target.value)
+                          }
+                          onBlur={() => markRegisterFieldTouched("postalCode")}
+                          placeholder="Ej: 9410"
+                          className={`beyonix-login-input h-11 w-full rounded-xl border bg-[#0b1118] px-3.5 text-sm text-white outline-none transition-all placeholder:text-white/32 ${loginInputStateClassName(getVisibleRegisterError("postalCode"))}`}
+                        />
+                        <div className="absolute inset-y-0 right-1 flex items-center">
+                          <PostalCodeSuggestions id={REGISTER_FIELD_INPUT_IDS.postalCode} anchorRef={postalCodeAnchorRef} value={territorial.postalCode} codes={territorial.postalCodeOptions} loading={territorial.postalCodesLoading} onSelect={territorial.handlePostalCodeSelect} />
+                        </div>
+                      </div>
+                      <FieldMessages
+                        inputId={REGISTER_FIELD_INPUT_IDS.postalCode}
+                        hint={
+                          !getVisibleRegisterError("postalCode") &&
+                          normalizeArgentinePostalCode(territorial.postalCode) !== territorial.postalCode.trim()
+                            ? `Se guardará como ${normalizeArgentinePostalCode(territorial.postalCode)}.`
+                            : "4 números (ej.: 9120). También aceptamos el CPA completo."
+                        }
+                        error={getVisibleRegisterError("postalCode")}
+                      />
+                      <PostalCodeMessages
+                        state={territorial.postalAssist}
+                        current={{ province: territorial.province, locality: territorial.locality }}
+                        onChoose={territorial.choosePostalDestination}
+                        loadError={territorial.postalCodeLoadError}
+                        onRetry={territorial.retryPostalCodes}
+                        noCodes={territorial.noPostalCodes}
+                      />
+                    </div>
+                    <div>
                       <label htmlFor={REGISTER_FIELD_INPUT_IDS.province} className="mb-1.5 block text-xs font-semibold text-white/72">
                         Provincia*
                       </label>
@@ -1411,7 +1473,7 @@ function LoginContent() {
                       />
                       <FieldMessages inputId={REGISTER_FIELD_INPUT_IDS.province} error={getVisibleRegisterError("province")} />
                     </div>
-                    <div>
+                    <div className="md:col-span-2">
                       <label htmlFor={REGISTER_FIELD_INPUT_IDS.locality} className="mb-1.5 block text-xs font-semibold text-white/72">
                         Localidad*
                       </label>
@@ -1476,111 +1538,6 @@ function LoginContent() {
                             >
                               ¿No encontrás tu localidad? Ingresar manualmente
                             </button>
-                          )}
-                        </>
-                      )}
-                    </div>
-                  </div>
-                  <div className="grid gap-2.5 md:grid-cols-2">
-                    <div>
-                      <label htmlFor={REGISTER_FIELD_INPUT_IDS.postalCode} className="mb-1.5 block text-xs font-semibold text-white/72">
-                        Código postal*
-                      </label>
-                      {territorial.cpEntryIsManual ? (
-                        <>
-                          <input
-                            id={REGISTER_FIELD_INPUT_IDS.postalCode}
-                            name="cpDestino"
-                            type="tel"
-                            aria-label="Código postal"
-                            aria-invalid={getVisibleRegisterError("postalCode") ? true : undefined}
-                            aria-describedby={describedBy(REGISTER_FIELD_INPUT_IDS.postalCode, "manual", getVisibleRegisterError("postalCode"))}
-                            required
-                            inputMode="numeric"
-                            value={territorial.postalCode}
-                            onChange={(event) =>
-                              territorial.handlePostalCodeChange(event.target.value)
-                            }
-                            onBlur={() => markRegisterFieldTouched("postalCode")}
-                            placeholder="Ej: 9410"
-                            className={`beyonix-login-input h-11 w-full rounded-xl border bg-[#0b1118] px-3.5 text-sm text-white outline-none transition-all placeholder:text-white/32 ${loginInputStateClassName(getVisibleRegisterError("postalCode"))}`}
-                          />
-                          <FieldMessages
-                            inputId={REGISTER_FIELD_INPUT_IDS.postalCode}
-                            hint={
-                              !getVisibleRegisterError("postalCode") &&
-                              normalizeArgentinePostalCode(territorial.postalCode) !== territorial.postalCode.trim()
-                                ? `Se guardará como ${normalizeArgentinePostalCode(territorial.postalCode)}.`
-                                : "4 números (ej.: 9120). También aceptamos el CPA completo."
-                            }
-                            error={getVisibleRegisterError("postalCode")}
-                          />
-                        </>
-                      ) : (
-                        <>
-                          <GeographicSelect
-                            id={REGISTER_FIELD_INPUT_IDS.postalCode}
-                            value={territorial.postalCode}
-                            options={territorial.postalCodeOptions}
-                            onChange={territorial.handlePostalCodeChange}
-                            placeholder={
-                              territorial.postalCodeLoadError
-                                ? "No disponible"
-                                : territorial.showManualPostalCodeOption
-                                  ? "Sin códigos postales disponibles"
-                                  : "Seleccioná un código postal"
-                            }
-                            loading={territorial.postalCodesLoading}
-                            loadingLabel="Cargando códigos postales…"
-                            disabled={
-                              !territorial.locality ||
-                              territorial.postalCodesLoading ||
-                              territorial.postalCodeOptions.length === 0
-                            }
-                            locked={territorial.postalCodeOptions.length === 1}
-                            compact
-                            errorMessage={territorial.postalCodeLoadError}
-                            ariaLabel="Seleccionar código postal"
-                            invalid={Boolean(getVisibleRegisterError("postalCode"))}
-                            describedBy={describedBy(REGISTER_FIELD_INPUT_IDS.postalCode, undefined, getVisibleRegisterError("postalCode"))}
-                          />
-                          <FieldMessages inputId={REGISTER_FIELD_INPUT_IDS.postalCode} error={getVisibleRegisterError("postalCode")} />
-                          {territorial.postalCodeLoadError && (
-                            <div className="mt-1 space-y-0.5">
-                              <p className="text-[11px] font-semibold text-red-300">
-                                {territorial.postalCodeLoadError}
-                              </p>
-                              <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5">
-                                <button
-                                  type="button"
-                                  onClick={territorial.retryPostalCodes}
-                                  className="cursor-pointer text-[11px] font-semibold text-beyonix-cyan transition-colors hover:text-white"
-                                >
-                                  Reintentar
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={territorial.enableManualPostalCode}
-                                  className="cursor-pointer text-[11px] font-semibold text-beyonix-cyan transition-colors hover:text-white"
-                                >
-                                  Ingresar código postal manualmente
-                                </button>
-                              </div>
-                            </div>
-                          )}
-                          {territorial.showManualPostalCodeOption && (
-                            <div className="mt-1 space-y-0.5">
-                              <p className="text-[11px] leading-4 text-white/48">
-                                No encontramos códigos postales para esta localidad.
-                              </p>
-                              <button
-                                type="button"
-                                onClick={territorial.enableManualPostalCode}
-                                className="cursor-pointer text-[11px] font-semibold text-beyonix-cyan transition-colors hover:text-white"
-                              >
-                                Ingresar código postal manualmente
-                              </button>
-                            </div>
                           )}
                         </>
                       )}

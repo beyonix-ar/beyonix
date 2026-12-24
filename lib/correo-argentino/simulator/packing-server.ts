@@ -8,13 +8,17 @@ import type { MeasurementRequest, PackingApiRequest } from "@/lib/packing/reques
 import { toMiCorreoPackage, toPhysicalShipment } from "@/lib/packing/shipment"
 import { runCooperatively } from "@/lib/packing/solver"
 import type { CarrierLimits, PackingAlternative, PackingConfig, PackingItemInput, PackingNotice, PackingPlan, WeightMeasurement } from "@/lib/packing/types"
+import { priceBreakdown, type CustomerPricing, type ShippingBreakdown } from "@/lib/shipping/shipping-breakdown"
 import { CORREO_ARGENTINO_PACKAGE_LIMITS } from "../packaging"
+import { getShippingQuoteSettings } from "@/lib/shipping/shipping-quote-settings"
+import { markupPercentToBasisPoints } from "@/lib/shipping/shipping-pricing"
+import { getSiteSettings } from "@/lib/site-settings"
 import { EMPTY_POLICY, quoteCorreoSimulation } from "./engine"
 import { coverageNotice, quoteEvidence } from "./evidence"
 import { effectiveLimits, isValidVolumetricDivisor, roundBillableWeight, volumetricWeightGrams } from "./parcel"
 import { parseQuoteRequest, parseUuid, type QuoteRequest } from "./request"
 import { argentinaToday, lineName, loadCatalogLines, loadSettings, loadTariff, NO_STORE, type SupabaseAdmin } from "./server"
-import { CORREO_SIM_SERVICES, type CorreoSimService, type SimItemInput, type TariffVersionRow } from "./types"
+import { CORREO_SIM_DELIVERY_MODE_LABELS, CORREO_SIM_SERVICE_LABELS, CORREO_SIM_SERVICES, type CorreoSimService, type QuoteResult, type SimItemInput, type TariffVersionRow } from "./types"
 
 export function packingBadRequest(error: unknown) {
   return error instanceof PackingValidationError
@@ -38,7 +42,7 @@ async function loadQuoteContext(admin: SupabaseAdmin, raw: unknown): Promise<Quo
   if (!isObject(raw) || !raw.tariffId) return without("NO_TARIFF", "Sin tarifa elegida: se muestra sólo el cálculo físico.")
   const tariff = await loadTariff(admin, parseUuid(raw.tariffId, "quote.tariffId"))
   if (!tariff) return without("NO_TARIFF", "No se encontró la tarifa elegida: se muestra sólo el cálculo físico.")
-  if ((await loadSettings(admin)).mode !== "simulation") return without("SIMULATOR_DISABLED", "La cotización está desactivada en Configuración: se muestra sólo el cálculo físico.", tariff)
+  if ((await loadSettings(admin)).mode !== "simulation") return without("SIMULATOR_DISABLED", "El simulador está desactivado: se muestra sólo el cálculo físico. Activalo desde Resumen.", tariff)
   const destination = isObject(raw.destination) ? raw.destination : {}
   if (!destination.postalCode || !destination.provinceCode) return without("NO_DESTINATION", "Completá código postal y provincia para estimar el costo.", tariff)
   // Se valida con el mismo parser estricto del simulador; productos y medidas se completan después.
@@ -46,12 +50,45 @@ async function loadQuoteContext(admin: SupabaseAdmin, raw: unknown): Promise<Quo
   return { tariff, service, request, notice: null }
 }
 
-function quoteAlternative(alternative: PackingAlternative, partial: boolean, items: SimItemInput[], context: QuoteContext): AlternativeQuote | null {
-  if (!context.tariff || !context.request) return null
-  const unavailable = (message: string): AlternativeQuote => ({ status: "unavailable", carrierCostCents: null, zoneName: null, eta: null, message })
-  if (alternative.assessment.level === "geometric") return unavailable("No se cotiza un armado que no cumple las reglas físicas.")
-  if (partial) return unavailable("No se cotiza un cálculo parcial: completá los datos que faltan.")
-  if (alternative.packages.length !== 1) return unavailable("Cotización pendiente de compatibilidad: el tarifario todavía no admite varios bultos.")
+/** Primer error del motor → qué le falta al envío para cotizar. */
+function issueOf({ errors }: Pick<QuoteResult, "errors">): AlternativeQuote["issue"] {
+  switch (errors[0]?.code) {
+    case "NO_ZONE": case "NO_RATES_FOR_SCOPE": case "DESTINATION_EXCLUDED": case "INVALID_POSTAL_CODE": case "PROVINCE_POSTAL_MISMATCH": return "no_coverage"
+    case "NO_RATE_FOR_WEIGHT": return "weight_out_of_range"
+    case "TARIFF_NOT_IN_FORCE": case "ZONE_CONFLICT": case "ZONE_NOT_FOUND": case "RATE_CONFLICT": case "ZERO_COST": case "AMOUNT_OUT_OF_RANGE": case "ORIGIN_MISMATCH": return "invalid_tariff"
+    default: return "packaging"
+  }
+}
+
+const EVIDENCE_WARNING = "Importe experimental: ninguna cotización de MiCorreo lo respalda para este destino y escalón."
+
+function breakdownOf(tariff: TariffVersionRow, context: QuoteContext, quote: AlternativeQuote, result: QuoteResult, pack: PackingAlternative["packages"][number], pricing: CustomerPricing): ShippingBreakdown {
+  const { parcel } = result
+  const { volumetricDivisor } = tariff.document.packaging
+  return {
+    carrier: "Correo Argentino", modality: `${CORREO_SIM_SERVICE_LABELS[context.service]} · ${CORREO_SIM_DELIVERY_MODE_LABELS[result.deliveryMode]}`,
+    price: priceBreakdown({ ...pricing, providerAmount: result.price!.carrierCostCents / 100 }),
+    parcels: [{ dims: [pack.declared.dims[0], pack.declared.dims[1], pack.declared.dims[2]], realWeightG: pack.declared.weightG, volumetricWeightG: parcel?.volumetricWeightG ?? null, billableWeightG: parcel?.billableWeightG ?? null }],
+    source: `Tarifario propio “${tariff.name}”, versión ${tariff.versionNumber}${tariff.status === "draft" ? " (borrador)" : ""}`,
+    evidence: quote.evidence ?? null, zone: quote.zoneName,
+    weightRange: quote.detail ? { minWeightG: quote.detail.minWeightG, maxWeightG: quote.detail.maxWeightG } : null,
+    referenceDate: tariff.validFrom, freeThreshold: null,
+    warnings: [
+      "Simulación administrativa: no es una cotización oficial de Correo Argentino.",
+      ...(volumetricDivisor ? [`Divisor volumétrico ${volumetricDivisor}, provisional: sin confirmación oficial.`] : []),
+      ...(quote.evidence && ["observed", "deduced"].includes(quote.evidence.level) ? [] : [EVIDENCE_WARNING]),
+    ],
+  }
+}
+
+type Priced = { quote: AlternativeQuote | null; breakdown: ShippingBreakdown | null }
+
+function quoteAlternative(alternative: PackingAlternative, partial: boolean, items: SimItemInput[], context: QuoteContext, pricing: CustomerPricing | null): Priced {
+  if (!context.tariff || !context.request) return { quote: null, breakdown: null }
+  const without = (message: string, issue: AlternativeQuote["issue"], zoneName: string | null = null): Priced => ({ quote: { status: "unavailable", carrierCostCents: null, zoneName, eta: null, message, issue }, breakdown: null })
+  if (alternative.assessment.level === "geometric") return without("No se cotiza un armado que no cumple las reglas físicas.", "packaging")
+  if (partial) return without("No se cotiza un cálculo parcial: completá los datos que faltan.", "product_data")
+  if (alternative.packages.length !== 1) return without("Cotización pendiente de compatibilidad: el tarifario todavía no admite varios bultos.", "multiple_parcels")
   const [pack] = alternative.packages
   const result = quoteCorreoSimulation(context.tariff, {
     originCode: context.tariff.document.origin.code,
@@ -64,13 +101,14 @@ function quoteAlternative(alternative: PackingAlternative, partial: boolean, ite
     policy: { ...EMPTY_POLICY },
     quoteDate: argentinaToday(),
   })
-  if (result.status !== "quoted" || !result.price) return { ...unavailable(coverageNotice(result) ?? result.errors[0]?.message ?? "La tarifa no cubre este paquete."), zoneName: result.zone?.name ?? null }
+  if (result.status !== "quoted" || !result.price) return without(coverageNotice(result) ?? result.errors[0]?.message ?? "La tarifa no cubre este paquete.", issueOf(result), result.zone?.name ?? null)
   const rate = context.tariff.document.rates.find((item) => item.id === result.rateRuleId)
-  return {
-    status: "quoted", carrierCostCents: result.price.carrierCostCents, zoneName: result.zone?.name ?? null, eta: result.eta, message: null,
+  const quote: AlternativeQuote = {
+    status: "quoted", carrierCostCents: result.price.carrierCostCents, zoneName: result.zone?.name ?? null, eta: result.eta, message: null, issue: null,
     detail: rate ? { rateId: rate.id, minWeightG: rate.minWeightG, maxWeightG: rate.maxWeightG } : null,
     evidence: quoteEvidence(context.tariff.document, context.request.destination, result),
   }
+  return { quote, breakdown: pricing && breakdownOf(context.tariff, context, quote, result, pack, pricing) }
 }
 
 function billingOf(alternative: PackingAlternative, tariff: TariffVersionRow | null): AlternativeLogistics["billing"] {
@@ -90,7 +128,7 @@ function billingOf(alternative: PackingAlternative, tariff: TariffVersionRow | n
  * (compareAlternatives): no se elige por un costo que nadie comprobó. Una
  * alternativa que ya se midió no se reemplaza por otra estimada.
  */
-export function cheapestRecommendation(plan: PackingPlan, logistics: Record<string, AlternativeLogistics>, verifiedTariff: boolean): string | null {
+export function cheapestRecommendation(plan: PackingPlan, logistics: Record<string, AlternativeLogistics<ShippingBreakdown>>, verifiedTariff: boolean): string | null {
   if (!verifiedTariff) return null
   const current = plan.alternatives.find((item) => item.id === plan.recommendedId)
   if (!current || current.packages.some((pack) => pack.weight.measured) || current.kind === "manual" || current.kind === "geometric" || current.packages.length !== 1) return null
@@ -101,8 +139,26 @@ export function cheapestRecommendation(plan: PackingPlan, logistics: Record<stri
   return peers.reduce((best, item) => (cost(item)! < cost(best)! || (cost(item) === cost(best) && billable(item) < billable(best)) ? item : best), current).id
 }
 
-export async function runPacking(admin: SupabaseAdmin, request: PackingApiRequest, signal?: AbortSignal): Promise<PackingResponse> {
-  const [lines, context, measurements] = await Promise.all([loadCatalogLines(admin, request.items), loadQuoteContext(admin, request.quote), storedMeasurements(admin)])
+type CatalogLines = Awaited<ReturnType<typeof loadCatalogLines<PackingApiRequest["items"][number]>>>
+
+/** Recargo y bonificación vigentes, con los precios de las MISMAS líneas del catálogo que se arman. null: no se pudieron leer y no se arma el desglose. */
+export async function loadPackingPricing(admin: SupabaseAdmin, catalog: Promise<CatalogLines>): Promise<CustomerPricing | null> {
+  try {
+    const [quoteSettings, settings, lines] = await Promise.all([getShippingQuoteSettings(admin), getSiteSettings({ fresh: true, admin }), catalog])
+    const cents = lines.reduce((total, { product, request: line }) => total + product.priceCents * line.quantity, 0)
+    return { markupBasisPoints: markupPercentToBasisPoints(quoteSettings.logisticsMarkupPercent), productsTotal: cents / 100, shipping: settings.shipping }
+  } catch (error) {
+    console.warn("PACKING_PRICING_UNAVAILABLE", { message: error instanceof Error ? error.message : "unknown" })
+    return null
+  }
+}
+
+/** `pricing`: condiciones ya leídas, o cómo leerlas con el catálogo de este cálculo (se consulta una sola vez). */
+export async function runPacking(admin: SupabaseAdmin, request: PackingApiRequest, signal?: AbortSignal, pricingSource: CustomerPricing | typeof loadPackingPricing | null = null): Promise<PackingResponse<ShippingBreakdown>> {
+  const catalog = loadCatalogLines(admin, request.items)
+  const [lines, context, measurements, pricing] = await Promise.all([
+    catalog, loadQuoteContext(admin, request.quote), storedMeasurements(admin), typeof pricingSource === "function" ? pricingSource(admin, catalog) : pricingSource,
+  ])
   // Las mediciones salen de la base, nunca de la solicitud. Sólo si la tabla todavía no existe se usan las del navegador.
   const config = { ...request.config, measurements: measurements ?? request.config.measurements }
   const items = lines.map(({ request: line, product, variant, source }): PackingItemInput => ({
@@ -117,10 +173,10 @@ export async function runPacking(admin: SupabaseAdmin, request: PackingApiReques
     productId: item.productId, variantId: item.variantId, name: item.name, quantity: item.quantity, unitPriceCents: lines[index].product.priceCents,
     weightG: item.weightG, lengthCm: item.dims?.[0] ?? null, widthCm: item.dims?.[1] ?? null, heightCm: item.dims?.[2] ?? null, unitCostCents: null,
   }))
-  const logistics = Object.fromEntries(plan.alternatives.map((alternative): [string, AlternativeLogistics] => {
+  const logistics = Object.fromEntries(plan.alternatives.map((alternative): [string, AlternativeLogistics<ShippingBreakdown>] => {
     const shipment = toPhysicalShipment(alternative)
     return [alternative.id, {
-      shipment, miCorreo: toMiCorreoPackage(shipment), billing: billingOf(alternative, context.tariff), quote: quoteAlternative(alternative, plan.partial, quoteItems, context),
+      shipment, miCorreo: toMiCorreoPackage(shipment), billing: billingOf(alternative, context.tariff), ...quoteAlternative(alternative, plan.partial, quoteItems, context, pricing),
       experimental: context.tariff?.status === "draft" || plan.partial || alternative.assessment.level !== "confirmed" || alternative.packages.some((pack) => pack.packagingWeightSource === "local" || (pack.container !== "own_packaging" && pack.packagingWeightSource !== "measured")),
     }]
   }))

@@ -9,7 +9,7 @@ import { markupPercentToBasisPoints, ShippingMarkupError } from "./shipping-pric
 export const SHIPPING_QUOTE_SETTINGS_KEY = "shipping_quote"
 
 export interface ShippingQuoteSettings {
-  /** Recargo sobre la tarifa de Andreani, 0 a 50, hasta 2 decimales. */
+  /** Recargo sobre la tarifa de los transportistas externos, 0 a 50, hasta 2 decimales. */
   logisticsMarkupPercent: number
 }
 

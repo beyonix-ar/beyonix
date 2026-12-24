@@ -20,7 +20,7 @@ const ROLE_LABELS: Record<EvidenceRole, string> = { construction: "Armó la tari
 const scopesOf = (document: TariffDocument) => CORREO_SIM_SERVICES.flatMap((service) => CORREO_SIM_DELIVERY_MODES.map((deliveryMode) => ({ service, deliveryMode })))
   .filter((scope) => document.rates.some((rate) => rate.active && rate.service === scope.service && rate.deliveryMode === scope.deliveryMode))
 
-interface PanelProps { overview: OverviewResponse; editor: TariffEditor; onSelect: (id: string) => void; onSaved: () => Promise<void>; onReady: (id: string) => Promise<void> }
+interface PanelProps { overview: OverviewResponse; editor: TariffEditor; onSelect: (id: string) => void; onSaved: () => Promise<void>; onReady: (id: string) => Promise<unknown> }
 
 export function EvidencePanel(props: PanelProps) {
   const { overview, editor, onSelect } = props

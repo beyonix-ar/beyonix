@@ -314,7 +314,7 @@ for (const theme of ["light", "dark"] as const) {
       await page.getByRole("tooltip").getByText(/Las órdenes ya creadas conservan su porcentaje/).waitFor()
 
       await edit(page, "shipping-quote")
-      const input = block.getByLabel("Recargo logístico sobre la tarifa de Andreani")
+      const input = block.getByLabel("Recargo logístico sobre las tarifas de transportistas externos")
       await input.fill("% 5,555")
       await block.getByRole("alert").getByText(/hasta 2 decimales/).waitFor()
       assert.equal(await saveButton(page, "shipping-quote").isDisabled(), true, "no guarda más de 2 decimales")

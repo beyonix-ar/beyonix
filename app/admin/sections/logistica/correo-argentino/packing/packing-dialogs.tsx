@@ -17,6 +17,7 @@ export interface PackingLine {
   name: string
   imageUrl: string | null
   quantity: number
+  priceCents: number
   catalog: { weightG: number | null; lengthCm: number | null; widthCm: number | null; heightCm: number | null }
   variants: Array<{ id: number; name: string; imageUrl: string | null; catalog: PackingLine["catalog"] }>
   simulationRule: PackingRuleValues | null

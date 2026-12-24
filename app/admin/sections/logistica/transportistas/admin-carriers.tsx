@@ -134,7 +134,7 @@ function CarriersShell({ overview, reload }: { overview: CarriersOverview; reloa
           {value === "transportistas" ? <CarriersTab overview={overview} rules={rules} schedule={schedule.draft} reload={reload} goTo={setTab} /> : null}
           {value === "cadeteria" ? <ScheduleTab editor={schedule} error={scheduleError} now={overview.serverNow} /> : null}
           {value === "anuncios" ? <AnnouncementsTab overview={overview} editor={announcements} error={announcementsError} rules={rules.draft} schedule={scheduleError ? schedule.saved.document : schedule.draft} /> : null}
-          {value === "previa" ? <PreviewTab rules={rules.draft} schedule={schedule.draft} scheduleError={scheduleError} now={overview.serverNow} /> : null}
+          {value === "previa" ? <PreviewTab rules={rules.draft} schedule={schedule.draft} scheduleError={scheduleError} now={overview.serverNow} goTo={setTab} /> : null}
         </div>
       ))}
     </>

@@ -1,5 +1,6 @@
 import { requireInternalUser } from "@/lib/auth/admin-api"
-import { loadTariffs } from "@/lib/correo-argentino/simulator/server"
+import { argentinaToday, loadSettings, loadTariffs } from "@/lib/correo-argentino/simulator/server"
+import { analyzeTariffDocument, hasBlockingIssues } from "@/lib/correo-argentino/simulator/validation"
 import { getPublicCheckoutCarriers } from "@/lib/correo-argentino/checkout-quote"
 import { resolveAndreaniCheckoutConfig } from "@/lib/andreani/checkout-quote"
 import { DEFAULT_ANDREANI_COMMERCIAL_SETTINGS, getAndreaniCommercialSettings, getSiteSettings, invalidateSiteSettingsCache } from "@/lib/site-settings"
@@ -9,7 +10,7 @@ import type { AdminDocument, CarriersOverview } from "@/lib/shipping/multicarrie
 import { isLogisticsSection, loadLogisticsDocument, LogisticsConfigUnavailableError, parseLogisticsDocument, saveLogisticsDocument, type LogisticsDocuments, type LogisticsSection } from "@/lib/shipping/multicarrier/config-server"
 import { getBlockedStorefrontFlags, getStorefrontFlags } from "@/lib/shipping/multicarrier/flags"
 import { LogisticsConfigError } from "@/lib/shipping/multicarrier/parse"
-import { DEFAULT_CARRIER_RULES } from "@/lib/shipping/multicarrier/modalities"
+import { DEFAULT_CARRIER_RULES, type CarrierFacts } from "@/lib/shipping/multicarrier/modalities"
 import { DEFAULT_LOCAL_SCHEDULE } from "@/lib/shipping/local-delivery-schedule"
 import { DEFAULT_ANNOUNCEMENT_BAR } from "@/lib/announcements/announcement-bar"
 
@@ -32,18 +33,27 @@ function andreaniConfigured() {
   try { resolveAndreaniCheckoutConfig(process.env); return true } catch { return false }
 }
 
+/** null también si no se pudo leer: el estado no afirma un problema que no comprobó. */
+function correoIssue(settings: Awaited<ReturnType<typeof loadSettings>> | null, tariffs: Awaited<ReturnType<typeof loadTariffs>>): CarrierFacts["correoIssue"] {
+  if (!settings) return null
+  const active = tariffs.find((item) => item.id === settings.activeTariffVersionId)
+  if (!active) return "no_tariff"
+  if (hasBlockingIssues(analyzeTariffDocument(active.document, active, argentinaToday()))) return "invalid_tariff"
+  return settings.mode === "simulation" ? null : "simulator_disabled"
+}
+
 export async function GET(request: Request) {
   const auth = await requireInternalUser(request, [...ROLES])
   if ("error" in auth) return auth.error
   try {
-    const [settings, andreani, local, correo, tariffs, carriers, schedule, announcements] = await Promise.all([
+    const [settings, andreani, local, correo, tariffs, simulator, carriers, schedule, announcements] = await Promise.all([
       getSiteSettings({ fresh: true }), getAndreaniCommercialSettings(), getLocalDeliverySettings(auth.admin), getPublicCheckoutCarriers(),
-      loadTariffs(auth.admin).catch(() => []), read("carriers", auth.admin), read("local_schedule", auth.admin), read("announcements", auth.admin),
+      loadTariffs(auth.admin).catch(() => []), loadSettings(auth.admin).catch(() => null), read("carriers", auth.admin), read("local_schedule", auth.admin), read("announcements", auth.admin),
     ])
     const overview: CarriersOverview = {
       flags: getStorefrontFlags(),
       blockedFlags: getBlockedStorefrontFlags(),
-      facts: { andreaniEnabled: andreani.enabled, andreaniConfigured: andreaniConfigured(), correoCommercial: correo.correoArgentino, correoTariff: tariffs.some((item) => item.status === "published" || item.status === "draft") },
+      facts: { andreaniEnabled: andreani.enabled, andreaniConfigured: andreaniConfigured(), correoCommercial: correo.correoArgentino, correoTariff: tariffs.some((item) => item.status === "published" || item.status === "draft"), correoIssue: correoIssue(simulator, tariffs) },
       local,
       national: { freeShippingMinAmount: settings.shipping.freeShippingMinAmount, shippingBonusMax: settings.shipping.shippingBonusMax, active: settings.shipping.freeShippingMode === "full" },
       carriers, schedule, announcements, serverNow: new Date().toISOString(),

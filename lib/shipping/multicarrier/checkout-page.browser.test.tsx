@@ -6,6 +6,8 @@ import { build, type Plugin } from "esbuild"
 import postcss from "postcss"
 import { chromium, type Browser, type Route } from "playwright-core"
 
+import { mockDestinations } from "../../validation/destinations-mock.test-support.ts"
+
 // La página REAL del checkout en un navegador real: con el selector encendido y
 // apagado. Se simulan sesión, carrito, reserva de stock y red; nada sale afuera.
 
@@ -79,12 +81,22 @@ function only(quote: ReturnType<typeof QUOTE>, carrier: string) {
 }
 type QuoteHandler = (body: { items: Array<{ quantity: number }> }, carrier: string, route: Route) => Promise<ReturnType<typeof QUOTE> | null> | ReturnType<typeof QUOTE> | null
 
-async function open({ selector = true, width = 1366, theme = "dark", cp = "2000", quote = () => QUOTE(9850) }: { selector?: boolean; width?: number; theme?: string; cp?: string; quote?: QuoteHandler } = {}) {
+async function open({ selector = true, width = 1366, theme = "dark", cp = "2000", quote = () => QUOTE(9850), legacy, destinations, address = false }: {
+  selector?: boolean; width?: number; theme?: string; cp?: string; quote?: QuoteHandler
+  /** Respuesta de la cotización con el selector apagado; null la deja sin responder. */
+  legacy?: (body: { localidad: string }) => object[] | null
+  /** Catálogo territorial completo; puede retener la respuesta. */
+  destinations?: (url: URL) => Promise<unknown> | void
+  /** Se queda en el paso del domicilio. */
+  address?: boolean
+} = {}) {
   const context = await browser.newContext({ viewport: { width, height: 900 } })
   context.setDefaultTimeout(8_000)
   const page = await context.newPage()
   const errors: string[] = []
   const calls: string[] = []
+  /** Destinos realmente cotizados, en orden. */
+  const quoted: string[] = []
   page.on("pageerror", (error) => errors.push(error.message))
   const settings = {
     shipping: { defaultShippingCost: 0, freeShippingMinAmount: 80_000, shippingBonusMax: 12_000, freeShippingMode: "full", logisticsBaseSubsidy: 0 },
@@ -99,21 +111,36 @@ async function open({ selector = true, width = 1366, theme = "dark", cp = "2000"
     if (path === "/api/account/store-benefits") return route.fulfill({ json: { benefits: [] } })
     if (path === "/api/shipping/quote") {
       const body = route.request().postDataJSON()
+      quoted.push(`${body.localidad}|${body.cpDestino}`.toUpperCase())
       const answer = await quote(body, body.carriers[0], route)
       return answer ? route.fulfill({ json: only(answer, body.carriers[0]) }).catch(() => undefined) : undefined
     }
-    if (path === "/api/andreani/cotizar") return route.fulfill({ json: { options: RAW(9850) } })
+    if (path === "/api/andreani/cotizar") {
+      const body = route.request().postDataJSON()
+      quoted.push(`${body.localidad}|${body.cpDestino}`.toUpperCase())
+      const options = legacy ? legacy(body) : RAW(9850)
+      return options ? route.fulfill({ json: { options } }).catch(() => undefined) : undefined
+    }
+    if (path === "/api/andreani/destinos" && destinations) {
+      const url = new URL(route.request().url())
+      await destinations(url)
+      return route.fulfill({ json: mockDestinations(url) }).catch(() => undefined)
+    }
     if (path === "/api/andreani/destinos") return route.fulfill({ json: { localities: [{ id: "1", name: "Rosario" }], locality: "Rosario", postalCodes: ["2000", "2001"] } })
     return route.fulfill({ status: 404, json: {} })
   })
   await page.goto("http://store.test/checkout")
+  if (address) {
+    await page.locator("#cpDestino").waitFor()
+    return { page, errors, calls, quoted, close: () => context.close() }
+  }
   try {
     await page.getByRole("button", { name: /^Continuar/ }).first().click({ timeout: 10_000 })
     await page.locator("[data-shipping-selector], .checkout-shipping-option, [data-shipping-option]").first().waitFor({ timeout: 10_000 })
   } catch (error) {
     throw new Error(`${errors.join(" | ")} ${(await page.locator("body").innerText()).slice(0, 900)} ${calls.join(",")} ${String(error).slice(0, 200)}`)
   }
-  return { page, errors, calls, close: () => context.close() }
+  return { page, errors, calls, quoted, close: () => context.close() }
 }
 
 for (const [theme, width] of [["dark", 1366], ["light", 820], ["dark", 390]] as const) {
@@ -247,5 +274,81 @@ test("selector apagado: el checkout actual no usa la cotización central ni los 
     assert.equal(calls.includes("POST /api/andreani/cotizar"), true)
     assert.equal(await page.getByText(/podrías recibir/).count(), 0)
     assert.deepEqual(errors, [])
+  } finally { await close() }
+})
+
+for (const selector of [false, true]) {
+  const name = selector ? "selector encendido" : "selector apagado"
+  test(`domicilio en transición (${name}): no se cotiza hasta resolver el código postal ni se avanza si no corresponde`, async () => {
+    let release = () => {}
+    let gate: Promise<void> | null = null
+    const { page, quoted, close } = await open({ selector, address: true, destinations: (url) => { if (url.searchParams.has("cp") && gate) return gate } })
+    try {
+      const next = page.getByRole("button", { name: /^Continuar/ }).first()
+      await page.waitForLoadState("networkidle")
+      assert.deepEqual([...new Set(quoted)], ["ROSARIO|2000"])
+      quoted.length = 0
+      gate = new Promise((resolve) => { release = resolve })
+      await page.locator("#cpDestino").fill("2132")
+      await next.dblclick()
+      await page.getByText("Seguimos apenas lo encontremos").waitFor()
+      assert.deepEqual(quoted, [], "localidad anterior con el código nuevo")
+      release()
+      await page.getByText("El código postal 2132 no corresponde a ROSARIO.").waitFor()
+      await next.click()
+      await page.waitForLoadState("networkidle")
+      assert.deepEqual(quoted, [])
+      assert.equal(await page.getByRole("heading", { name: "Método de envío" }).count(), 0, "no avanza")
+      await page.getByRole("button", { name: "Funes, Santa Fe" }).click()
+      await next.click()
+      await page.locator('[data-shipping-option="andreani:domicilio"]').waitFor()
+      assert.deepEqual([...new Set(quoted)], ["FUNES|2132"])
+    } finally { release(); await close() }
+  })
+}
+
+test("selector apagado: al cambiar el domicilio se cancela la cotización anterior y no se ve su precio", async () => {
+  const { page, close } = await open({ selector: false, address: true, destinations: () => {}, legacy: ({ localidad }) => (localidad.toUpperCase() === "ROSARIO" ? null : RAW(7770)) })
+  try {
+    const cancelled = page.waitForEvent("requestfailed", (request) => request.url().endsWith("/api/andreani/cotizar"))
+    await page.locator("#cpDestino").fill("2132")
+    await cancelled
+    await page.getByRole("button", { name: "Funes, Santa Fe" }).click()
+    await page.getByRole("button", { name: /^Continuar/ }).first().click()
+    await page.waitForFunction(`/7\\.770/.test(document.body.innerText)`)
+    assert.doesNotMatch(await page.locator("body").innerText(), /9\.850/)
+  } finally { await close() }
+})
+
+test("selector apagado: la modalidad elegida se conserva al cambiar el domicilio; si deja de ofrecerse, se avisa", async () => {
+  let branches = true
+  const { page, close } = await open({ selector: false, destinations: () => {}, legacy: ({ localidad }) => (localidad.toUpperCase() !== "ROSARIO" && !branches ? RAW(9850).slice(0, 1) : RAW(9850)) })
+  const move = async (cp: string, place: string) => {
+    await page.getByRole("button", { name: "Anterior" }).click()
+    await page.locator("#cpDestino").fill(cp)
+    await page.getByRole("button", { name: place }).click()
+    await page.getByRole("button", { name: /^Continuar/ }).first().click()
+    await page.locator('[data-shipping-option="andreani:domicilio"]').waitFor()
+  }
+  try {
+    await page.locator('[data-shipping-option="andreani:sucursal"]').click()
+    await page.getByText(/No encontramos sucursales disponibles/).waitFor()
+    await move("2132", "Funes, Santa Fe")
+    await page.getByText(/No encontramos sucursales disponibles/).waitFor()
+    branches = false
+    await move("3000", "Santa Fe, Santa Fe")
+    await page.getByText(/La opción de envío que habías elegido ya no está disponible/).waitFor()
+    assert.equal(await page.locator('[data-shipping-option="andreani:sucursal"]').count(), 0)
+  } finally { await close() }
+})
+
+test("doble clic en Continuar avanza un solo paso", async () => {
+  const { page, calls, close } = await open({ address: true, destinations: () => {} })
+  try {
+    await page.waitForLoadState("networkidle")
+    await page.getByRole("button", { name: /^Continuar/ }).first().dblclick()
+    await page.getByRole("heading", { name: "Método de envío" }).waitFor()
+    assert.equal(await page.evaluate("window.__reserved === true"), false, "no reserva ni pasa al pago")
+    assert.ok(calls.length > 0)
   } finally { await close() }
 })

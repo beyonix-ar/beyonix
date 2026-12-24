@@ -8,6 +8,7 @@ import postcss from "postcss"
 import { chromium, type Browser, type Page } from "playwright-core"
 
 import { adminConfigStubs, adminPageHtml, CONTRAST_AUDIT } from "../../admin/admin-config-browser-harness"
+import { mockDestinations } from "../../validation/destinations-mock.test-support"
 import type { AlternativeLogistics, PackingResponse } from "../../packing/api-types"
 import { defaultPackingConfig } from "../../packing/config"
 import { LIMITS, REAL } from "../../packing/fixtures.test-support"
@@ -57,7 +58,7 @@ test.before(async () => {
 })
 test.after(async () => { await browser?.close() })
 
-async function open(theme: "dark" | "light", viewport = { width: 1440, height: 1100 }) {
+async function open(theme: "dark" | "light", viewport = { width: 1440, height: 1100 }, activation: { failures?: number; delay?: number; previous?: boolean; lost?: boolean; readsFail?: boolean } = {}) {
   const context = await browser.newContext({ viewport })
   const page = await context.newPage()
   const errors: string[] = []
@@ -71,9 +72,11 @@ async function open(theme: "dark" | "light", viewport = { width: 1440, height: 1
     const method = route.request().method()
     if (url.origin !== ORIGIN) return route.abort()
     if (!url.pathname.startsWith("/api/")) return route.fulfill({ contentType: "text/html; charset=utf-8", body: adminPageHtml(theme, css, bundle) })
+    if (url.pathname === "/api/andreani/destinos") return route.fulfill({ json: mockDestinations(url) })
     const path = url.pathname.replace("/api/admin/logistics/correo-argentino-simulator", "")
     const sent = method === "GET" ? null : route.request().postDataJSON()
     if (path === "") {
+      if (activation.readsFail && settings.activeTariffVersionId) return route.fulfill({ status: 500, json: { error: "No se pudo cargar." } })
       return route.fulfill({ json: { settings, simulationsCount: 0, observations: { count: 0, meanDeviationBp: null, meanAbsolutePercentErrorBp: null }, warnings: [], today: "2026-12-22",
         tariffs: tariff ? [{ id: tariff.id, familyId: tariff.familyId, versionNumber: 1, name: tariff.name, status: tariff.status, validFrom: tariff.validFrom, validUntil: null, rowVersion: tariff.rowVersion, updatedAt: tariff.updatedAt, publishedAt: null, zones: 4, geoRules: tariff.document.geoRules.length, rates: 20, errors: 0, warnings: 0, automatic: true,
           postalCodes: tariff.document.geoRules.map((rule) => ({ postalCode: rule.postalCode, provinceCode: rule.provinceCode })) }] : [] } })
@@ -82,12 +85,24 @@ async function open(theme: "dark" | "light", viewport = { width: 1440, height: 1
       const base = buildBaselineTariff()
       if (method === "GET") {
         const rows = reproduceCases(base.document)
-        return route.fulfill({ json: { ...base, issues: [], reproduction: { total: rows.length, exact: rows.filter((row) => row.differenceCents === 0).length }, existing: tariff && { id: ID, name: tariff.name, versionNumber: 1, status: tariff.status, unchanged: true, missingValidations: 0 }, validation: { total: 5, exact: 5 }, simulationEnabled: settings.mode === "simulation" } })
+        return route.fulfill({ json: { ...base, issues: [], reproduction: { total: rows.length, exact: rows.filter((row) => row.differenceCents === 0).length }, existing: tariff && { id: ID, name: tariff.name, versionNumber: 1, status: tariff.status, unchanged: true, missingValidations: 0 }, validation: { total: 5, exact: 5 }, simulationEnabled: settings.mode === "simulation", active: activation.previous ? { id: "previo", name: "Tarifario anterior", versionNumber: 3 } : null, alreadyActive: tariff !== null && settings.mode === "simulation" && settings.activeTariffVersionId === ID, settingsRowVersion: settings.rowVersion } })
       }
       writes.push("generar")
       const created = tariff === null
       tariff ??= { id: ID, familyId: ID, versionNumber: 1, status: "draft", ...base.metadata, document: base.document, basedOnVersionId: null, restoredFromVersionId: null, rowVersion: 1, createdAt: "2026-12-22T12:00:00Z", updatedAt: "2026-12-22T12:00:00Z", publishedAt: null }
       return route.fulfill({ json: { tariff, issues: [], created, validationsAdded: 0 } })
+    }
+    if (path === "/auto-tariff/activate") {
+      writes.push(`generar-y-activar v${sent.expectedSettingsRowVersion}`)
+      if (activation.delay) await new Promise((resolve) => setTimeout(resolve, activation.delay))
+      const base = buildBaselineTariff()
+      tariff ??= { id: ID, familyId: ID, versionNumber: 1, status: "draft", ...base.metadata, document: base.document, basedOnVersionId: null, restoredFromVersionId: null, rowVersion: 1, createdAt: "2026-12-22T12:00:00Z", updatedAt: "2026-12-22T12:00:00Z", publishedAt: null }
+      if (activation.failures) { activation.failures -= 1; return route.fulfill({ status: 503, json: { error: "No se pudo activar. El simulador sigue como estaba y el tarifario generado quedó guardado." } }) }
+      commit({ status: "published" })
+      settings = { ...settings, mode: "simulation", activeTariffVersionId: ID, rowVersion: settings.rowVersion + 1 }
+      // La base confirmó, pero la respuesta nunca llega al navegador.
+      if (activation.lost) return route.abort()
+      return route.fulfill({ json: { tariff, issues: [], created: true, validationsAdded: 0, settings, replaced: activation.previous ? { id: "previo", name: "Tarifario anterior", versionNumber: 3 } : null } })
     }
     if (path === `/tariffs/${ID}`) return route.fulfill({ json: { tariff, issues: [] } })
     if (path === "/settings") { writes.push("activar"); settings = { ...settings, mode: sent.mode, rowVersion: settings.rowVersion + 1 }; return route.fulfill({ json: { settings } }) }
@@ -141,15 +156,15 @@ for (const [theme, viewport] of [["dark", { width: 1440, height: 1100 }], ["ligh
       assert.ok(await overflow(page) <= 1, `${name}: sin desplazamiento horizontal`)
       const { audited, failures } = await page.evaluate(CONTRAST_AUDIT) as { audited: number; failures: string[] }
       // El encabezado compartido del admin es anterior a esta etapa (4,46:1).
-      assert.deepEqual(failures.filter((failure) => !failure.startsWith("Logística · Correo Argentino")), [], `${name}: contraste`)
+      assert.deepEqual(failures.filter((failure) => !failure.startsWith("Logística ->")), [], `${name}: contraste`)
       assert.ok(audited > 20)
     }
 
     // Generar: abrir la página no crea nada y el teclado alcanza.
-    const button = page.getByRole("button", { name: "Generar tarifario automático" })
+    const button = page.getByRole("button", { name: "Generar tarifario" })
     await button.waitFor()
     assert.deepEqual(writes, [])
-    assert.equal(await pointer(page, "Generar tarifario automático"), "pointer")
+    assert.equal(await pointer(page, "Generar tarifario"), "pointer")
     await audit("resumen")
     await button.focus()
     await page.keyboard.press("Enter")
@@ -161,9 +176,17 @@ for (const [theme, viewport] of [["dark", { width: 1440, height: 1100 }], ["ligh
     assert.match(await page.getByRole("dialog").innerText(), /5 de 5 cotizaciones independientes/)
     assert.deepEqual(writes, [], "la vista previa no guarda")
     await audit("vista-previa")
-    await page.getByRole("button", { name: "Generar borrador" }).click()
-    await page.getByRole("button", { name: "Activar el simulador" }).click()
-    await page.getByRole("button", { name: "Probar con productos" }).click()
+    // Sólo borrador: no publica ni activa nada; el simulador se activa aparte, confirmando.
+    await page.getByRole("button", { name: "Sólo generar borrador" }).click()
+    await page.getByText("Quedó como borrador", { exact: false }).waitFor()
+    assert.deepEqual(writes, ["generar"])
+    assert.equal(current()!.status, "draft")
+    await page.keyboard.press("Escape")
+    await page.getByRole("button", { name: "Activar simulador" }).click()
+    await page.getByRole("dialog").getByText(/La tienda no cambia/).waitFor()
+    await page.getByRole("dialog").getByRole("button", { name: "Activar", exact: true }).click()
+    await page.getByRole("button", { name: "Desactivar simulador" }).waitFor()
+    await page.getByRole("button", { name: "Simular un envío" }).click()
     assert.deepEqual(writes, ["generar", "activar"])
 
     // Armar: la provincia sale del código postal y el importe se recalcula solo.
@@ -187,9 +210,7 @@ for (const [theme, viewport] of [["dark", { width: 1440, height: 1100 }], ["ligh
     await page.locator("[data-coverage-pending]").waitFor()
     await settled(page)
     assert.doesNotMatch(await metrics.innerText(), /\$/)
-    await page.getByRole("button", { name: "Provincia de destino del paquete" }).or(page.getByTitle("Provincia de destino del paquete")).first().click()
-    await page.getByRole("option", { name: "Santa Fe" }).click()
-    await settled(page)
+    assert.match(await page.locator("#sim-destino-province").innerText(), /Santa Fe/i, "la provincia sale del catálogo")
     await audit("sin-cobertura")
 
     // Registrar: sólo falta el importe.
@@ -216,7 +237,8 @@ for (const [theme, viewport] of [["dark", { width: 1440, height: 1100 }], ["ligh
     await dialog.getByRole("button", { name: "Cerrar", exact: true }).last().click()
 
     // Calibración: cobertura, sugerencia aceptada por el administrador y precio disponible.
-    await page.getByRole("tab", { name: "Calibración e historial" }).click()
+    await page.getByRole("tab", { name: "Configuración avanzada" }).click()
+    await page.getByRole("navigation", { name: "Configuración avanzada" }).getByRole("button", { name: "Evidencias" }).click()
     const panel = page.locator("[data-evidence-panel]")
     await panel.getByText(/CP 3000.*Zona 2/).first().waitFor()
     assert.match(await panel.locator("[data-validation]").innerText(), /5 cotizaciones independientes: error absoluto medio \$\s0/)
@@ -225,7 +247,7 @@ for (const [theme, viewport] of [["dark", { width: 1440, height: 1100 }], ["ligh
     await panel.getByRole("button", { name: "Aplicar todas (1)" }).click()
     await panel.getByRole("rowheader", { name: /CP 3000/ }).waitFor()
     assert.equal(current()!.document.geoRules.length, 7)
-    await page.getByRole("tab", { name: "Armado automático" }).click()
+    await page.getByRole("tab", { name: "Simulador" }).click()
     await page.getByRole("button", { name: "Recalcular automáticamente" }).click()
     await metrics.getByText(/Zona 2/).waitFor()
 
@@ -239,3 +261,66 @@ for (const [theme, viewport] of [["dark", { width: 1440, height: 1100 }], ["ligh
     await close()
   })
 }
+
+test("generar y activar: un clic doble manda un solo pedido, si falla se reintenta y avisa qué reemplaza", async () => {
+  const { page, errors, writes, current, close } = await open("dark", undefined, { failures: 1, delay: 250, previous: true })
+  await page.getByRole("button", { name: "Generar tarifario" }).click()
+  const preview = page.locator("[data-auto-tariff-preview]")
+  await preview.getByText(/“Tarifario anterior”, versión 3/).waitFor()
+  await preview.getByText(/no modifica los precios de la tienda/).waitFor()
+  await preview.getByText("CP 2000, Santa Fe").waitFor()
+  assert.deepEqual(writes, [])
+
+  const activate = page.getByRole("button", { name: "Generar y activar en simulador" })
+  await activate.dblclick()
+  await page.getByRole("button", { name: "Activando…" }).waitFor()
+  assert.equal(await page.getByRole("button", { name: "Activando…" }).isDisabled(), true)
+  await page.getByRole("dialog").getByRole("alert").getByText(/sigue como estaba/).waitFor()
+  assert.deepEqual(writes, ["generar-y-activar v1"], "doble clic: un solo pedido")
+
+  await activate.click()
+  await page.getByText(/Reemplazó a “Tarifario anterior”, versión 3/).waitFor()
+  assert.equal(writes.length, 2)
+  assert.equal(current()!.status, "published")
+  await page.getByRole("button", { name: "Simular un envío" }).last().click()
+  await page.getByRole("tab", { name: "Simulador", selected: true }).waitFor()
+  assert.equal(await page.getByText(/El simulador está desactivado/).count(), 0)
+
+  // Ya activo: no se ofrece activarlo otra vez.
+  await page.getByRole("tab", { name: "Resumen" }).click()
+  await page.getByRole("button", { name: "Generar tarifario" }).click()
+  await preview.getByText(/ya es el vigente/).waitFor()
+  assert.equal(await activate.count(), 0)
+  assert.deepEqual(errors, [])
+  await close()
+})
+
+test("activación confirmada y falla la recarga: informa que quedó activo y permite recargar los detalles", async () => {
+  const activation = { readsFail: true }
+  const { page, writes, current, close } = await open("dark", undefined, activation)
+  page.setDefaultTimeout(8_000)
+  await page.getByRole("button", { name: "Generar tarifario" }).click()
+  await page.getByRole("button", { name: "Generar y activar en simulador" }).click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByText(/Quedó publicado, vigente y con el simulador activo/).waitFor()
+  assert.equal(await dialog.getByText(/sigue como estaba|No se pudo activar/).count(), 0)
+  activation.readsFail = false
+  await dialog.getByRole("button", { name: "Recargar detalles" }).click()
+  await dialog.getByRole("button", { name: "Recargar detalles" }).waitFor({ state: "detached" })
+  assert.equal(writes.length, 1, "recargar no vuelve a publicar")
+  assert.equal(current()!.status, "published")
+  await close()
+})
+
+test("activación confirmada pero sin respuesta: se comprueba el estado antes de decir que falló", async () => {
+  const { page, writes, close } = await open("dark", undefined, { lost: true })
+  page.setDefaultTimeout(8_000)
+  await page.getByRole("button", { name: "Generar tarifario" }).click()
+  await page.getByRole("button", { name: "Generar y activar en simulador" }).click()
+  const dialog = page.getByRole("dialog")
+  await dialog.getByText(/ya es el vigente y el simulador está activo/).waitFor()
+  assert.equal(await dialog.getByRole("alert").count(), 0)
+  assert.equal(await dialog.getByRole("button", { name: "Generar y activar en simulador" }).count(), 0)
+  assert.equal(writes.length, 1)
+  await close()
+})

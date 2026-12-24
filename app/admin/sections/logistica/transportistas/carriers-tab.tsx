@@ -8,6 +8,7 @@ import { adminJson } from "@/app/admin/sections/facturacion-manual/manual-invoic
 import { formatWholeARS } from "@/lib/legal/shipping-terms"
 import { formatBusinessDays, isSuspendedOn, toLocalClock, type LocalDeliverySchedule } from "@/lib/shipping/local-delivery-schedule"
 import type { CarriersOverview } from "@/lib/shipping/multicarrier/admin-types"
+import { CARRIER_ISSUES } from "@/lib/shipping/multicarrier/carrier-issues"
 import { CARRIER_STATUS_LABELS, describeCarriers, sellableModalities, type CarrierRules, type CarrierState, type CarrierStatus } from "@/lib/shipping/multicarrier/modalities"
 import { CARRIERS_API, type CarriersTabId } from "./carriers-api"
 import { SaveBar, Switch, type Editor } from "./carriers-ui"
@@ -113,10 +114,11 @@ function LiveSale({ label, live, enabled, onChange }: { label: string; live: boo
 const ScopeLabel = ({ live }: { live: boolean }) => <p className="pt-1 text-xs font-bold text-white/60" data-scope={live ? "live" : "experimental"}>{live ? "Modalidades en la tienda" : "Experimental: sólo en la vista previa"}</p>
 
 function CarrierCard({ name, state, rows, links, children }: { name: string; state: CarrierState; rows: Array<[string, string]>; links: React.ReactNode; children: React.ReactNode }) {
+  const fix = state.issue ? CARRIER_ISSUES[state.issue].action : null
   return (
     <AdminSection title={name} actions={<AdminBadge tone={TONES[state.status]} data-carrier-status={state.status}>{CARRIER_STATUS_LABELS[state.status]}</AdminBadge>} className="flex h-full flex-col" data-carrier-card={name}>
       <div className="space-y-4">
-        <p className="text-sm text-white/70">{state.detail}</p>
+        <p className="text-sm text-white/70">{state.detail}{fix && "href" in fix ? <> <Link href={fix.href} className="font-bold text-beyonix-cyan hover:underline" data-carrier-fix={state.issue}>{fix.label}</Link></> : null}</p>
         <div className="space-y-2">{children}</div>
         <dl className="space-y-2 text-sm">
           {rows.map(([label, value]) => <div key={label} className="flex justify-between gap-4"><dt className="shrink-0 text-white/60">{label}</dt><dd className="text-right font-semibold text-white">{value}</dd></div>)}

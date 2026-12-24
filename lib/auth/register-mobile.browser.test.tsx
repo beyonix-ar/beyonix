@@ -48,11 +48,11 @@ const stubs: Plugin = {
             cpEntryIsManual: false,
             postalCode: "1406",
             handlePostalCodeChange: noop,
-            postalCodeOptions: [{ value: "1406", label: "1406" }],
+            postalCodeOptions: ["1406"],
             postalCodesLoading: false,
             postalCodeLoadError: "",
             showManualPostalCodeOption: false,
-            retryPostalCodes: noop,
+            retryPostalCodes: noop, handlePostalCodeSelect: noop, noPostalCodes: false, postalAssist: null, choosePostalDestination: noop, resumeAfterPostalLookup: () => false,
             enableManualPostalCode: noop,
           }
         }`,
@@ -167,9 +167,9 @@ for (const theme of ["light", "dark"] as const) {
           assert.ok(box && box.x >= 0 && box.x + box.width <= width, `${name} dentro del viewport`)
         }
 
-        // Dropdown de localidad: no lista todo; se busca (≥3 caracteres) y la opción larga se ve completa, dentro de la pantalla.
+        // Dropdown de localidad: la lista completa aparece sola, se filtra desde la primera letra y la opción larga se ve completa, dentro de la pantalla.
         await locality.click()
-        await page.getByText("Escribí al menos 3 caracteres para buscar tu localidad").waitFor()
+        await page.getByRole("option", { name: "VILLA GENERAL MITRE", exact: true }).waitFor()
         await page.getByRole("textbox", { name: "Buscar localidad" }).fill("autonoma")
         const option = page.locator(`[role=option]:has-text("${LONG_LOCALITY}")`)
         await option.waitFor()

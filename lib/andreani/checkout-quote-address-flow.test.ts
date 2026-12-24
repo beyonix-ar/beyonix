@@ -137,7 +137,7 @@ test("contrato: el checkout cotiza con el destino real, nunca reconstruido desde
   assert.match(checkout, /latestShippingQuoteDestinationRef\.current = shippingQuoteDestination\n/)
   assert.match(checkout, /const payload = latestShippingQuoteDestinationRef\.current\n/)
   assert.match(checkout, /const requestPayload = \{ \.\.\.payload, \.\.\.latestStreetAddressRef\.current \}/)
-  assert.match(checkout, /getShippingQuoteOptions\(requestPayload\)/)
+  assert.match(checkout, /getShippingQuoteOptions\(requestPayload, obsolete\.signal\)/)
   // La clave estricta (la de la firma) dispara la cotización; la huella UX
   // sigue siendo la del 409.
   assert.match(checkout, /const shippingQuoteCacheKey = buildShippingQuoteCacheKey\(shippingQuoteDestination\)\n/)
@@ -147,7 +147,7 @@ test("contrato: el checkout cotiza con el destino real, nunca reconstruido desde
   const context = checkout.match(/const selectorContextKey = shippingSelectorEnabled\n[\s\S]*?\n {4}: ""\n/)?.[0]
   assert.ok(context, "sin el selector nuevo el contexto es vacío")
   assert.doesNotMatch(context, /calle|numero|direccion|street/i)
-  assert.match(checkout, /getCorreoArgentinoQuoteOptions\(requestPayload\)/)
+  assert.match(checkout, /getCorreoArgentinoQuoteOptions\(requestPayload, obsolete\.signal\)/)
   assert.match(checkout, /destinationKey: shippingQuotePayload,/)
 })
 

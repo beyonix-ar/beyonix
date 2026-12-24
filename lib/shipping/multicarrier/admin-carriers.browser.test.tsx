@@ -7,6 +7,7 @@ import postcss from "postcss"
 import { chromium, type Browser, type Page } from "playwright-core"
 
 import { adminConfigStubs, adminPageHtml, CONTRAST_AUDIT } from "../../admin/admin-config-browser-harness"
+import { mockDestinations } from "../../validation/destinations-mock.test-support"
 import { DEFAULT_ANNOUNCEMENT_BAR } from "../../announcements/announcement-bar"
 import { DEFAULT_LOCAL_SCHEDULE, localDeliveryPromise } from "../local-delivery-schedule"
 import type { CarriersOverview, PreviewRequest, PreviewResponse } from "./admin-types"
@@ -66,8 +67,13 @@ function previewResponse(request: PreviewRequest): PreviewResponse {
       ...(request.carriers.andreani ? [{ key: "andreani:domicilio" as const, provider: "andreani" as const, modality: "domicilio" as const, finalPrice: 9850, eta: null }, { key: "andreani:sucursal" as const, provider: "andreani" as const, modality: "sucursal" as const, finalPrice: 7200, eta: null }] : []),
       ...(request.carriers.correo_argentino ? [{ key: "correo_argentino:clasico:domicilio" as const, provider: "correo_argentino" as const, modality: "domicilio" as const, service: "Envío clásico", finalPrice: 8100, eta: { minDays: 3, maxDays: 6, businessDays: true }, experimental: true }] : []),
     ],
+    breakdowns: request.carriers.andreani ? { "andreani:domicilio": { carrier: "Andreani", modality: "A domicilio", price: { baseAmount: 9752.48, markupPercent: 1, markupAmount: 97.52, roundingAmount: 0, logisticsAmount: 9850, bonusAmount: 0, bonusKind: null, finalAmount: 9850 }, parcels: [{ dims: [30, 30, 16], realWeightG: 1800, volumetricWeightG: null, billableWeightG: null }], source: "API de tarifas de Andreani, en el momento", evidence: null, zone: null, weightRange: null, referenceDate: null, freeThreshold: null, warnings: [] } } : {},
     branches: { "andreani:sucursal": Array.from({ length: 8 }, (_, index) => ({ id: String(index), nombre: `Sucursal ${index + 1}`, direccion: `Córdoba ${1000 + index}`, localidad: "Rosario", codigoPostal: "2000", quoteToken: "" })) },
-    carriers: [{ provider: "beyonix", status: local ? "quoted" : "no_coverage", message: local ? "Código postal habilitado." : "El código postal no está habilitado: el cliente no ve esta opción." }],
+    carriers: [
+      { provider: "beyonix", status: local ? "quoted" : "no_coverage", message: local ? "Código postal habilitado." : "El código postal no está habilitado: el cliente no ve esta opción.", issue: local ? null : "no_coverage" },
+      { provider: "andreani", status: "quoted", message: "Cotizado con la API de Andreani.", issue: null },
+      ...(request.rules.correoArgentino.preview ? [{ provider: "correo_argentino" as const, status: "disabled" as const, message: "Activá el simulador para comparar sus precios.", issue: "simulator_disabled" as const }] : []),
+    ],
   } as PreviewResponse
 }
 
@@ -87,7 +93,7 @@ async function open(theme: "dark" | "light", width: number, options: { rowVersio
     if (url.pathname === "/") return route.fulfill({ contentType: "text/html", body: adminPageHtml(theme, css, bundle) })
     if (url.pathname.endsWith("/carriers/preview")) { previews.push(body); return route.fulfill({ json: previewResponse(body) }) }
     if (url.pathname.endsWith("/catalog")) return route.fulfill({ json: { products: [{ id: 24, name: "BALANZA DE BAÑO", sku: null, active: true, priceCents: 4_000_000, imageUrl: null, variants: [] }] } })
-    if (url.pathname === "/api/andreani/destinos") return route.fulfill({ json: url.searchParams.has("localidad") ? { locality: "Funes", postalCodes: ["2132"] } : { localities: [{ id: "1", name: "Rosario" }, { id: "2", name: "Funes" }] } })
+    if (url.pathname === "/api/andreani/destinos") return route.fulfill({ json: mockDestinations(url) })
     if (request.method() !== "GET") {
       writes.push({ path: url.pathname, method: request.method(), body })
       if (request.method() === "PATCH") { if (body.carrier === "andreani") state.facts = { ...state.facts, andreaniEnabled: body.enabled }; else state.local = { ...state.local, enabled: body.enabled }; return route.fulfill({ json: body }) }
@@ -236,11 +242,32 @@ test("vista previa: 13:59 y 14:00, CP sin cobertura, sucursales con buscador y e
     await panel.locator('[data-shipping-option="andreani:sucursal"]').click()
     await panel.getByLabel("Buscar sucursal").fill("cordoba 1003")
     assert.equal(await panel.locator("[data-carrier-branch]").count(), 1)
-    await panel.getByRole("button", { name: "Localidad" }).click()
+    await panel.locator("#preview-locality").click()
     await page.keyboard.type("fun")
     await page.getByRole("option", { name: "Funes" }).click()
-    await page.waitForFunction(`document.querySelector("#carriers-panel-previa input[inputmode=numeric]").value === "2132"`)
+    await page.waitForFunction(`document.querySelector("#preview-cp").value === "2132"`)
     assert.ok(previews.every((request) => request.carriers.correo_argentino === false), "Correo sólo si se habilita en la vista previa")
     assert.deepEqual(writes, [])
+  } finally { await close() }
+})
+
+test("vista previa: desglose del servidor, más económico y qué falta con acceso directo", async () => {
+  const { page, close } = await open("light", 390)
+  try {
+    await page.getByRole("switch", { name: /Incluir en la vista previa/ }).click()
+    await goTo(page, "Vista previa del checkout")
+    const panel = page.locator("#carriers-panel-previa")
+    await panel.getByLabel("Buscar producto").fill("balanza")
+    await panel.getByRole("button", { name: /BALANZA/ }).click()
+    const andreani = panel.locator('[data-preview-carrier="andreani"]')
+    await andreani.getByText("Ver desglose del envío").click()
+    const price = await andreani.locator("[data-breakdown-price]").innerText()
+    for (const text of ["Tarifa original", "9.752,48", "Recargo logístico (1 %)", "97,52", "Paga el cliente", "9.850"]) assert.ok(price.includes(text), text)
+    assert.equal(await andreani.getByText("Zona tarifaria").count(), 0, "un dato ausente no se inventa")
+    assert.equal(await panel.locator('[data-shipping-option] [data-tag="cheapest"]').count(), 1)
+    const correo = panel.locator('[data-preview-carrier="correo_argentino"]')
+    assert.equal(await correo.getAttribute("data-issue"), "simulator_disabled")
+    assert.equal(await correo.getByRole("link", { name: "Activar el simulador" }).getAttribute("href"), "/admin/logistica/correo-argentino?seccion=resumen")
+    assert.equal(await overflow(page), 0)
   } finally { await close() }
 })

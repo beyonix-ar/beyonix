@@ -30,7 +30,7 @@ const stubs: Plugin = {
       "@/hooks/use-territorial-selector": `
         const noop = () => {}
         export function useTerritorialSelector() {
-          return { province: "", provinceOptions: [], handleProvinceChange: noop, manualLocalityMode: false, locality: "", setLocality: noop, disableManualLocality: noop, enableManualLocality: noop, localityOptions: [], handleLocalityChange: noop, localitiesLoading: false, localityLoadError: "", cpEntryIsManual: false, postalCode: "", handlePostalCodeChange: noop, postalCodeOptions: [], postalCodesLoading: false, postalCodeLoadError: "", showManualPostalCodeOption: false, retryPostalCodes: noop, enableManualPostalCode: noop }
+          return { province: "", provinceOptions: [], handleProvinceChange: noop, manualLocalityMode: false, locality: "", setLocality: noop, disableManualLocality: noop, enableManualLocality: noop, localityOptions: [], handleLocalityChange: noop, localitiesLoading: false, localityLoadError: "", cpEntryIsManual: false, postalCode: "", handlePostalCodeChange: noop, postalCodeOptions: [], postalCodesLoading: false, postalCodeLoadError: "", showManualPostalCodeOption: false, retryPostalCodes: noop, handlePostalCodeSelect: noop, noPostalCodes: false, postalAssist: null, choosePostalDestination: noop, resumeAfterPostalLookup: () => false, enableManualPostalCode: noop }
         }`,
     }
     for (const name of Object.keys(modules)) {

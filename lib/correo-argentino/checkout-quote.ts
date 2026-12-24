@@ -10,6 +10,7 @@ import {
 import { AndreaniError } from "../andreani/client.ts"
 import type { AndreaniCheckoutQuoteRequest } from "../andreani/types.ts"
 import type { QuoteFailureReason } from "../shipping/quote-failure.ts"
+import type { ObserveStage } from "../shipping/quote-trace.ts"
 import { createSharedRequests } from "../async/shared-requests.ts"
 import { createAdminClient } from "../supabase/admin.ts"
 import { calculateCartTotals } from "../cart/cart-totals.ts"
@@ -69,6 +70,8 @@ export interface CorreoArgentinoCheckoutOption extends CheckoutShippingQuoteOpti
 type RatesAndAgencies = { rates: CorreoArgentinoRateResponse; agencies: CorreoArgentinoAgency[] }
 
 export interface CorreoArgentinoCheckoutDependencies {
+  /** Seguimiento técnico: mira cada paso sin modificarlo. */
+  observeStage?: ObserveStage
   env?: NodeJS.ProcessEnv
   now?: () => number
   getCarrierSettings?: () => Promise<ShippingCarriersSettings>
@@ -241,7 +244,10 @@ export async function quoteCorreoArgentinoCheckout(
   } else {
     try {
       providerData = await pendingProviderCalls.run(key, async (shared) => {
-        const [rates, agencies] = await Promise.all([quoteRates(rateRequest, shared), getAgencies(provinceCode, shared).catch(() => [] as CorreoArgentinoAgency[])])
+        const tariff = quoteRates(rateRequest, shared), offices = getAgencies(provinceCode, shared)
+        dependencies.observeStage?.("tariff", tariff)
+        dependencies.observeStage?.("branches", offices)
+        const [rates, agencies] = await Promise.all([tariff, offices.catch(() => [] as CorreoArgentinoAgency[])])
         return { rates, agencies }
       }, signal)
     } catch (error) {

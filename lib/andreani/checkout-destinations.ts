@@ -1,6 +1,8 @@
 import "server-only"
 
+import { checkDestination, conflictMessage, type DestinationCheck, type PostalCodeLookup, type PostalDestination } from "../validation/postal-code-lookup.ts"
 import {
+  ARGENTINA_PROVINCES,
   FIELD_LIMITS,
   normalizeArgentineLocality,
   normalizeArgentineLocationKey,
@@ -16,7 +18,7 @@ import {
 import type { AndreaniLocality } from "./types.ts"
 
 function logCheckoutDestinationFailure(
-  operation: "localidades" | "codigos-postales",
+  operation: "localidades" | "codigos-postales" | "destinos-por-cp",
   province: string,
   error: unknown,
 ) {
@@ -85,6 +87,8 @@ const PROVINCE_IDS = new Map([
 export interface CheckoutLocalityOption {
   id: string
   name: string
+  /** Departamentos o partidos donde se repite el nombre; sólo si son varios. */
+  departments?: string[]
 }
 
 interface TimedCacheEntry<T> {
@@ -95,12 +99,14 @@ interface TimedCacheEntry<T> {
 interface GeorefSettlementRecord {
   id: string
   nombre: string
+  departamento?: { nombre?: unknown } | null
 }
 
 interface CheckoutDestinationDependencies {
   env?: NodeJS.ProcessEnv
   fetch?: typeof fetch
   getAndreaniLocalities?: (locality: string) => Promise<AndreaniLocality[]>
+  getAndreaniLocalitiesByPostalCode?: (postalCode: string) => Promise<AndreaniLocality[]>
 }
 
 const provinceLocalityCache = new Map<
@@ -113,6 +119,14 @@ const provinceLocalityRequests = new Map<
 >()
 const postalCodeCache = new Map<string, TimedCacheEntry<string[]>>()
 const postalCodeRequests = new Map<string, Promise<string[]>>()
+const destinationsByPostalCodeCache = new Map<
+  string,
+  TimedCacheEntry<PostalCodeLookup>
+>()
+const destinationsByPostalCodeRequests = new Map<
+  string,
+  Promise<PostalCodeLookup>
+>()
 const georefBulkCache = new Map<
   string,
   TimedCacheEntry<Map<string, CheckoutLocalityOption[]>>
@@ -197,6 +211,7 @@ function parseGeorefLocalities(payload: unknown): CheckoutLocalityOption[] {
   }
 
   const unique = new Map<string, CheckoutLocalityOption>()
+  const departments = new Map<string, Set<string>>()
   for (const record of records) {
     if (!record || typeof record !== "object") continue
     const item = record as Partial<GeorefSettlementRecord>
@@ -204,10 +219,25 @@ function parseGeorefLocalities(payload: unknown): CheckoutLocalityOption[] {
 
     const name = normalizeArgentineLocality(item.nombre)
     const key = normalizeArgentineLocationKey(name)
-    if (name && key && !unique.has(key)) unique.set(key, { id: item.id, name })
+    if (!name || !key) continue
+    if (!unique.has(key)) unique.set(key, { id: item.id, name })
+    const department = item.departamento?.nombre
+    if (typeof department === "string" && department.trim()) {
+      const known = departments.get(key) ?? new Set<string>()
+      known.add(department.trim())
+      departments.set(key, known)
+    }
   }
 
-  return [...unique.values()].sort((left, right) =>
+  // Un nombre repetido es una sola opción (el pedido guarda el nombre): se
+  // informa dónde se repite y lo distingue el código postal.
+  const options = [...unique].map(([key, option]): CheckoutLocalityOption => {
+    const names = [...(departments.get(key) ?? [])]
+    return names.length > 1
+      ? { ...option, departments: names.sort((left, right) => left.localeCompare(right, "es-AR")) }
+      : option
+  })
+  return options.sort((left, right) =>
     left.name.localeCompare(right.name, "es-AR", { sensitivity: "base" }),
   )
 }
@@ -320,7 +350,7 @@ async function fetchGeorefProvinceLocalities(
 ): Promise<CheckoutLocalityOption[]> {
   const url = new URL(GEOREF_API_URL)
   url.searchParams.set("provincia", provinceId)
-  url.searchParams.set("campos", "id,nombre")
+  url.searchParams.set("campos", "id,nombre,departamento.nombre")
   url.searchParams.set("max", "5000")
 
   return parseGeorefLocalities(
@@ -375,6 +405,107 @@ async function fetchGeorefBulkLocalities(
   return localitiesByProvince
 }
 
+/**
+ * Cliente de sólo lectura del catálogo de referencia (localidades/CP). Se
+ * consulta siempre en el mismo ambiente que la tarifa -- ver
+ * `resolveAndreaniReferenceEnvironment`. Son GET públicos (`performFetch` los
+ * permite en PROD sin más autorización), así que no hace falta ningún permiso
+ * adicional de creación/tarifa.
+ */
+function createReferenceClient(env: NodeJS.ProcessEnv | undefined, timeoutMs: number) {
+  const referenceEnv = { ...(env ?? process.env) }
+  const environment = resolveAndreaniReferenceEnvironment(referenceEnv)
+  referenceEnv.ANDREANI_ENV = environment
+
+  return new AndreaniClient({
+    env: referenceEnv,
+    productionAccess: environment === "PROD" ? "tariffs-only" : undefined,
+    timeoutMs,
+  })
+}
+
+const provinceNameByKey = new Map(
+  ARGENTINA_PROVINCES.map((name) => [normalizeArgentineProvinceKey(name), name]),
+)
+
+/**
+ * Destinos que comparten un código postal: el camino inverso de
+ * `getCheckoutPostalCodes`, con las mismas dos fuentes (Andreani informa qué
+ * localidades tienen ese CP y Georef aporta el nombre oficial, que es el que
+ * ofrece el selector). `complete` es false cuando alguna localidad informada
+ * no está en el catálogo oficial: ahí no se puede afirmar que la coincidencia
+ * sea única.
+ */
+export async function getCheckoutDestinationsByPostalCode(
+  postalCode: string,
+  dependencies: CheckoutDestinationDependencies = {},
+): Promise<PostalCodeLookup> {
+  if (!/^\d{4}$/.test(postalCode)) {
+    throw new AndreaniError(
+      "VALIDATION_ERROR",
+      "El código postal tiene que tener 4 números.",
+    )
+  }
+
+  return getCachedTerritorialData(
+    postalCode,
+    destinationsByPostalCodeCache,
+    destinationsByPostalCodeRequests,
+    async () => {
+      const search =
+        dependencies.getAndreaniLocalitiesByPostalCode ??
+        ((code: string) =>
+          createReferenceClient(dependencies.env, 12_000).getLocalidades({
+            codigosPostales: code,
+          }))
+
+      let found: AndreaniLocality[]
+      try {
+        found = await search(postalCode)
+      } catch (error) {
+        if (!(error instanceof AndreaniError && error.status === 404)) {
+          logCheckoutDestinationFailure("destinos-por-cp", postalCode, error)
+          throw error
+        }
+        found = []
+      }
+
+      const namesByProvince = new Map<string, Set<string>>()
+      for (const item of found) {
+        if (!item.codigosPostales.includes(postalCode)) continue
+        const province = provinceNameByKey.get(
+          normalizeArgentineProvinceKey(item.provincia),
+        )
+        if (!province) continue
+        const names = namesByProvince.get(province) ?? new Set<string>()
+        names.add(normalizeArgentineLocationKey(item.localidad))
+        namesByProvince.set(province, names)
+      }
+
+      const resolved = await Promise.all(
+        [...namesByProvince].map(async ([province, names]) => {
+          const official = await getCheckoutProvinceLocalities(province, dependencies)
+          // CABA es una única localidad oficial, se llame como se llame en Andreani.
+          if (province === "CABA") return { province, options: official, complete: true }
+          const options = official.filter((option) => names.has(normalizeArgentineLocationKey(option.name)))
+          return { province, options, complete: options.length === names.size }
+        }),
+      )
+
+      return {
+        postalCode,
+        provinces: [...namesByProvince.keys()].sort((left, right) => left.localeCompare(right, "es-AR")),
+        matches: resolved
+          .flatMap(({ province, options }) => options.map((option) => ({ province, locality: option.name })))
+          .sort((left, right) =>
+            left.province.localeCompare(right.province, "es-AR") ||
+            left.locality.localeCompare(right.locality, "es-AR")),
+        complete: resolved.every((item) => item.complete),
+      }
+    },
+  )
+}
+
 export async function getCheckoutPostalCodes(
   province: string,
   locality: string,
@@ -417,34 +548,21 @@ export async function getCheckoutPostalCodes(
     async () => {
       const getAndreaniLocalities =
         dependencies.getAndreaniLocalities ??
-        ((name: string) => {
-          const referenceEnv = { ...(dependencies.env ?? process.env) }
-          const environment = resolveAndreaniReferenceEnvironment(referenceEnv)
-          referenceEnv.ANDREANI_ENV = environment
-
-          return new AndreaniClient({
-            env: referenceEnv,
-            // El catálogo de referencia (localidades/CP/sucursales) se
-            // consulta siempre en el mismo ambiente que la tarifa -- ver
-            // `resolveAndreaniReferenceEnvironment`. Son GET públicos
-            // (`performFetch` los permite en PROD sin más autorización), así
-            // que no hace falta ningún permiso adicional de creación/tarifa.
-            productionAccess:
-              environment === "PROD" ? "tariffs-only" : undefined,
-            // CABA se modela como una única localidad Andreani ("CIUDAD
-            // AUTÓNOMA DE BUENOS AIRES" / provincia "CAPITAL FEDERAL") que
-            // agrupa ~436 códigos postales -- Andreani no tiene una entrada
-            // por barrio (verificado: buscar "RECOLETA"/"CABALLITO"/etc. como
-            // localidad no devuelve nada). Es la única localidad del país con
-            // un resultado tan grande, y puede tardar 15-20s en responder
-            // (medido en vivo), muy por encima del timeout general de
-            // Andreani (10s) pensado para localidades chicas como el resto
-            // del país. Sin este margen, esta consulta puntual siempre
-            // expira antes de tiempo y el frontend lo muestra como "sin
-            // códigos postales" en vez de como la falla de red que es.
-            timeoutMs: 25_000,
-          }).getLocalidades({ localidad: name })
-        })
+        // CABA se modela como una única localidad Andreani ("CIUDAD
+        // AUTÓNOMA DE BUENOS AIRES" / provincia "CAPITAL FEDERAL") que
+        // agrupa ~436 códigos postales -- Andreani no tiene una entrada
+        // por barrio (verificado: buscar "RECOLETA"/"CABALLITO"/etc. como
+        // localidad no devuelve nada). Es la única localidad del país con
+        // un resultado tan grande, y puede tardar 15-20s en responder
+        // (medido en vivo), muy por encima del timeout general de
+        // Andreani (10s) pensado para localidades chicas como el resto
+        // del país. Sin este margen, esta consulta puntual siempre
+        // expira antes de tiempo y el frontend lo muestra como "sin
+        // códigos postales" en vez de como la falla de red que es.
+        ((name: string) =>
+          createReferenceClient(dependencies.env, 25_000).getLocalidades({
+            localidad: name,
+          }))
 
       let andreaniLocalities: AndreaniLocality[]
       try {
@@ -476,11 +594,55 @@ export async function getCheckoutPostalCodes(
   }
 }
 
+/** Espera máxima al guardar un domicilio: con el catálogo caído no se frena a nadie. */
+const DESTINATION_CHECK_TIMEOUT_MS = 8_000
+
+/**
+ * ¿El código postal corresponde a esa provincia y localidad? Lo decide el
+ * servidor antes de guardar un domicilio. Sólo `conflict` (el catálogo lo
+ * confirma) impide guardarlo; un código desconocido, una localidad que el
+ * catálogo no informa o el catálogo caído no alcanzan para rechazarlo.
+ */
+export async function checkCheckoutDestination(
+  { province, locality, postalCode }: PostalDestination & { postalCode: string },
+  dependencies: CheckoutDestinationDependencies & { timeoutMs?: number } = {},
+): Promise<DestinationCheck & { message?: string }> {
+  if (!province.trim() || !locality.trim() || !/^\d{4}$/.test(postalCode)) return { status: "unverified" }
+  const destination = { province: province.trim(), locality: locality.trim() }
+  const localityCodes = async () => {
+    try {
+      return (await getCheckoutPostalCodes(destination.province, destination.locality, dependencies)).postalCodes
+    } catch (error) {
+      if (error instanceof AndreaniError && error.code === "VALIDATION_ERROR") return null
+      throw error
+    }
+  }
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    const check = await Promise.race([
+      getCheckoutDestinationsByPostalCode(postalCode, dependencies).then((lookup) => checkDestination(lookup, destination, localityCodes)),
+      new Promise<DestinationCheck>((resolve) => {
+        timer = setTimeout(() => resolve({ status: "unavailable" }), dependencies.timeoutMs ?? DESTINATION_CHECK_TIMEOUT_MS)
+      }),
+    ])
+    return check.status === "conflict"
+      ? { ...check, message: `${conflictMessage(check.field, destination, postalCode)} Revisá el domicilio.` }
+      : check
+  } catch {
+    // La causa ya quedó registrada donde falló el catálogo.
+    return { status: "unavailable" }
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
 export function resetCheckoutDestinationStateForTests() {
   provinceLocalityCache.clear()
   provinceLocalityRequests.clear()
   postalCodeCache.clear()
   postalCodeRequests.clear()
+  destinationsByPostalCodeCache.clear()
+  destinationsByPostalCodeRequests.clear()
   georefBulkCache.clear()
   georefBulkRequests.clear()
 }

@@ -4,6 +4,7 @@ import { useMemo, useState } from "react"
 import { Copy, Plus, Trash2 } from "lucide-react"
 
 import { adminControlClassName, AdminButton, AdminSelect } from "@/app/admin/components/admin-controls"
+import { useConfirmDialog } from "@/app/admin/components/confirm-dialog"
 import {
   CORREO_SIM_DELIVERY_MODE_LABELS,
   CORREO_SIM_DELIVERY_MODES,
@@ -42,6 +43,7 @@ export function RateMatrix({ editor }: { editor: TariffEditor }) {
   const [newMin, setNewMin] = useState("")
   const [newMax, setNewMax] = useState("")
   const [rangeError, setRangeError] = useState("")
+  const [confirmDialog, ask] = useConfirmDialog()
   // Filas nuevas sin importes: sólo locales hasta cargar una celda (no crean reglas en 0).
   const [pendingRanges, setPendingRanges] = useState<Array<{ service: CorreoSimService; mode: CorreoSimDeliveryMode; min: number; max: number }>>([])
   const document = editor.document
@@ -79,15 +81,20 @@ export function RateMatrix({ editor }: { editor: TariffEditor }) {
     const max = parseInteger(newMax)
     if (min == null || max == null || min >= max) { setRangeError("Ingresá un rango válido en gramos (mínimo menor que máximo)."); return }
     if (ranges.some((range) => range.min === min && range.max === max)) { setRangeError("Ese rango ya existe."); return }
-    if (zones.length === 0) { setRangeError("Primero creá zonas en la pestaña Zonas geográficas."); return }
+    if (zones.length === 0) { setRangeError("Primero creá zonas en Configuración avanzada → Zonas geográficas."); return }
     setRangeError("")
     setPendingRanges((current) => [...current, { service, mode, min, max }])
     setNewMin("")
     setNewMax("")
   }
 
+  const askRemoveRange = (min: number, max: number) => ask({
+    title: "Eliminar rango de peso", confirmLabel: "Eliminar rango", tone: "destructive",
+    description: `Se quitan los importes de ${formatGrams(min)} a ${formatGrams(max)} en todas las zonas de este borrador. Se aplica al guardar.`,
+    action: () => removeRange(min, max),
+  })
+
   const removeRange = (min: number, max: number) => {
-    if (!window.confirm(`¿Eliminar el rango ${formatGrams(min)} – ${formatGrams(max)} de todas las zonas?`)) return
     setPendingRanges((current) => current.filter((pending) => !(pending.service === service && pending.mode === mode && pending.min === min && pending.max === max)))
     if (scope.some((rate) => rate.minWeightG === min && rate.maxWeightG === max)) {
       setRates((rates) => rates.filter((rate) => !(rate.service === service && rate.deliveryMode === mode && rate.minWeightG === min && rate.maxWeightG === max)))
@@ -100,13 +107,14 @@ export function RateMatrix({ editor }: { editor: TariffEditor }) {
 
   return (
     <div className="space-y-4">
+      {confirmDialog}
       <div className="flex flex-wrap gap-3">
         <div className="w-full sm:w-56"><AdminSelect title="Servicio" value={service} onChange={(value) => setService(value as CorreoSimService)}>{CORREO_SIM_SERVICES.map((value) => <option key={value} value={value}>{CORREO_SIM_SERVICE_LABELS[value]}</option>)}</AdminSelect></div>
         <div className="w-full sm:w-56"><AdminSelect title="Modalidad" value={mode} onChange={(value) => setMode(value as CorreoSimDeliveryMode)}>{CORREO_SIM_DELIVERY_MODES.map((value) => <option key={value} value={value}>{CORREO_SIM_DELIVERY_MODE_LABELS[value]}</option>)}</AdminSelect></div>
       </div>
 
       {zones.length === 0 ? (
-        <p className="text-sm text-white/60">No hay zonas: creá al menos una en <strong className="text-white">Zonas geográficas</strong> para cargar importes.</p>
+        <p className="text-sm text-white/60">No hay zonas: creá al menos una en <strong className="text-white">Configuración avanzada → Zonas geográficas</strong> para cargar importes.</p>
       ) : (
         <div className="relative overflow-x-auto rounded-xl border border-white/8">
           <table className="w-full min-w-[560px] border-collapse text-left text-sm">
@@ -143,7 +151,7 @@ export function RateMatrix({ editor }: { editor: TariffEditor }) {
                       </td>
                     )
                   })}
-                  {!readOnly ? <td className="px-2 py-1.5 text-right"><AdminButton size="icon" variant="ghost" aria-label={`Eliminar rango ${range.min}–${range.max} g`} onClick={() => removeRange(range.min, range.max)}><Trash2 className="size-4" /></AdminButton></td> : null}
+                  {!readOnly ? <td className="px-2 py-1.5 text-right"><AdminButton size="icon" variant="ghost" aria-label={`Eliminar rango ${range.min}–${range.max} g`} onClick={() => askRemoveRange(range.min, range.max)}><Trash2 className="size-4" /></AdminButton></td> : null}
                 </tr>
               ))}
             </tbody>
