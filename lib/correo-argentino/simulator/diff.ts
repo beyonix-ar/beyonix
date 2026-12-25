@@ -3,7 +3,7 @@
 import type { TariffDocument, TariffMetadata } from "./types.ts"
 
 export interface TariffChange {
-  section: "metadata" | "origin" | "zones" | "geoRules" | "rates" | "packaging" | "insurance"
+  section: "metadata" | "origin" | "zones" | "geoRules" | "rates" | "packaging" | "insurance" | "coverage"
   kind: "added" | "removed" | "changed"
   key: string
   before: unknown
@@ -45,5 +45,6 @@ export function diffTariffVersions(
   diffList("rates", (rate) => rate.id, before.document.rates, after.document.rates, changes)
   diffFields("packaging", "", { ...before.document.packaging }, { ...after.document.packaging }, changes)
   diffFields("insurance", "", { ...before.document.insurance }, { ...after.document.insurance }, changes)
+  diffFields("coverage", "", { ...before.document.coverage }, { ...after.document.coverage }, changes)
   return changes
 }

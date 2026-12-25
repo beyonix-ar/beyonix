@@ -18,6 +18,7 @@ import {
 import type { TariffDocument, TariffMetadata, TariffVersionRow } from "@/lib/correo-argentino/simulator/types"
 import { analyzeTariffDocument, type TariffIssue } from "@/lib/correo-argentino/simulator/validation"
 import { adminJson, errorMessage, RequestError, SIM_API } from "./correo-sim-client"
+import { sendConfirmingExclusions } from "./exclusion-confirm"
 
 export interface TariffEditor {
   tariff: TariffVersionRow | null
@@ -200,10 +201,7 @@ export function useTariffEditor(tariffId: string | null, today: string, onSaved:
     setSaving(true)
     setError("")
     try {
-      const detail = await adminJson<TariffDetailResponse>(`${SIM_API}/tariffs/${tariff.id}`, {
-        method: "PATCH",
-        body: JSON.stringify({ expectedRowVersion: tariff.rowVersion, metadata, document }),
-      })
+      const detail = await sendConfirmingExclusions<TariffDetailResponse>(`${SIM_API}/tariffs/${tariff.id}`, "PATCH", { expectedRowVersion: tariff.rowVersion, metadata, document })
       // Guardado en el servidor: la copia de este trabajo (y la absorbida) ya no hace falta. Las demás se conservan.
       const storage = draftStorage()
       if (userId && contextId) removeTariffDraft(storage, draftStorageKey(userId, tariff.id, tariff.rowVersion, contextId))

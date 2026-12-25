@@ -2,7 +2,7 @@ import { createAdminClient } from "../supabase/admin.ts"
 import { markupPercentToBasisPoints, ShippingMarkupError } from "./shipping-pricing.ts"
 
 /**
- * Configuración "Cotización de envíos" (Admin → Configuración). Vive en su
+ * Recargo logístico (Admin → Logística → Transportistas). Vive en su
  * propia clave de `site_settings` y NUNCA dentro de `SiteSettings`, que se
  * publica en /api/store/settings: el recargo logístico es dato interno.
  */

@@ -193,6 +193,7 @@ test("barrera comercial: Correo Argentino sólo en el laboratorio autorizado, nu
     [".invalid por http", { ...ENV, NEXT_PUBLIC_SITE_URL: "http://beyonix.lab.invalid" }, LAB_ATTESTATION],
     ["sin URL del sitio", { ...ENV, NEXT_PUBLIC_SITE_URL: undefined }, LAB_ATTESTATION],
     ["Supabase alojado", { ...ENV, NEXT_PUBLIC_SUPABASE_URL: "https://abcdefgh.supabase.co" }, LAB_ATTESTATION],
+    ["comercial con todas las banderas de envíos encendidas", { ...ENV, CORREO_ARGENTINO_ENV: "PROD", BEYONIX_MULTICARRIER_ENABLED: "true", BEYONIX_CHECKOUT_SELECTOR_ENABLED: "true", BEYONIX_ANNOUNCEMENT_BAR_ENABLED: "true", NEXT_PUBLIC_SITE_URL: "https://beyonix.com.ar", NEXT_PUBLIC_SUPABASE_URL: "https://abcdefgh.supabase.co" }, () => null],
     ["Supabase loopback disfrazado", { ...ENV, NEXT_PUBLIC_SUPABASE_URL: "https://127.0.0.1.example.com" }, LAB_ATTESTATION],
   ]
   const enabledSettings = async () => ({ primaryCarrier: "correo_argentino" as const, correoArgentino: { enabled: true } })

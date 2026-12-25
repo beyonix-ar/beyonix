@@ -1,4 +1,5 @@
 import { activateAutoTariff } from "@/lib/correo-argentino/simulator/evidence-server"
+import { parseConfirmedExclusions } from "@/lib/correo-argentino/simulator/request"
 import { authorizeCorreoSimulator, badRequest, NO_STORE, readJsonBody } from "@/lib/correo-argentino/simulator/server"
 import { TariffValidationError } from "@/lib/correo-argentino/simulator/validation"
 
@@ -12,7 +13,7 @@ export async function POST(request: Request) {
     const body = await readJsonBody(request)
     const expected: unknown = typeof body === "object" && body !== null ? Reflect.get(body, "expectedSettingsRowVersion") : undefined
     if (typeof expected !== "number" || !Number.isSafeInteger(expected) || expected < 1) throw new TariffValidationError("expectedSettingsRowVersion", "versión inválida")
-    const result = await activateAutoTariff(auth.admin, auth.user.id, expected)
+    const result = await activateAutoTariff(auth.admin, auth.user.id, expected, parseConfirmedExclusions(Reflect.get(Object(body), "confirmedExclusions")))
     return result.ok ? Response.json(result.body, { headers: NO_STORE }) : result.response
   } catch (error) {
     const invalid = badRequest(error)

@@ -14,7 +14,9 @@ import { getShippingQuoteSettings } from "@/lib/shipping/shipping-quote-settings
 import { markupPercentToBasisPoints } from "@/lib/shipping/shipping-pricing"
 import { getSiteSettings } from "@/lib/site-settings"
 import { EMPTY_POLICY, quoteCorreoSimulation } from "./engine"
+import { reviewDestination, type DestinationReview } from "./destination-review"
 import { coverageNotice, quoteEvidence } from "./evidence"
+import { zoneAssignment } from "./national-coverage"
 import { effectiveLimits, isValidVolumetricDivisor, roundBillableWeight, volumetricWeightGrams } from "./parcel"
 import { parseQuoteRequest, parseUuid, type QuoteRequest } from "./request"
 import { argentinaToday, lineName, loadCatalogLines, loadSettings, loadTariff, NO_STORE, type SupabaseAdmin } from "./server"
@@ -33,12 +35,12 @@ const DEFAULT_LIMITS: CarrierLimits = {
   source: "Límites de MiCorreo",
 }
 
-interface QuoteContext { tariff: TariffVersionRow | null; service: CorreoSimService; request: QuoteRequest | null; notice: PackingNotice | null }
+interface QuoteContext { tariff: TariffVersionRow | null; service: CorreoSimService; request: QuoteRequest | null; notice: PackingNotice | null; review: DestinationReview | null }
 
 /** La tarifa es opcional: cualquier faltante deja un aviso y el cálculo físico sigue. */
 async function loadQuoteContext(admin: SupabaseAdmin, raw: unknown): Promise<QuoteContext> {
   const service = isObject(raw) ? CORREO_SIM_SERVICES.find((value) => value === raw.service) ?? CORREO_SIM_SERVICES[0] : CORREO_SIM_SERVICES[0]
-  const without = (code: string, message: string, tariff: TariffVersionRow | null = null): QuoteContext => ({ tariff, service, request: null, notice: { code, message } })
+  const without = (code: string, message: string, tariff: TariffVersionRow | null = null): QuoteContext => ({ tariff, service, request: null, notice: { code, message }, review: null })
   if (!isObject(raw) || !raw.tariffId) return without("NO_TARIFF", "Sin tarifa elegida: se muestra sólo el cálculo físico.")
   const tariff = await loadTariff(admin, parseUuid(raw.tariffId, "quote.tariffId"))
   if (!tariff) return without("NO_TARIFF", "No se encontró la tarifa elegida: se muestra sólo el cálculo físico.")
@@ -47,13 +49,13 @@ async function loadQuoteContext(admin: SupabaseAdmin, raw: unknown): Promise<Quo
   if (!destination.postalCode || !destination.provinceCode) return without("NO_DESTINATION", "Completá código postal y provincia para estimar el costo.", tariff)
   // Se valida con el mismo parser estricto del simulador; productos y medidas se completan después.
   const request = parseQuoteRequest({ tariffId: raw.tariffId, destination, service: raw.service, deliveryMode: raw.deliveryMode, items: [], simulationMode: "manual", overrides: { lengthCm: 1, widthCm: 1, heightCm: 1, weightG: 1 }, policy: null })
-  return { tariff, service, request, notice: null }
+  return { tariff, service, request, notice: null, review: await reviewDestination(tariff.document, request.destination) }
 }
 
 /** Primer error del motor → qué le falta al envío para cotizar. */
 function issueOf({ errors }: Pick<QuoteResult, "errors">): AlternativeQuote["issue"] {
   switch (errors[0]?.code) {
-    case "NO_ZONE": case "NO_RATES_FOR_SCOPE": case "DESTINATION_EXCLUDED": case "INVALID_POSTAL_CODE": case "PROVINCE_POSTAL_MISMATCH": return "no_coverage"
+    case "NO_ZONE": case "ORIGIN_NOT_COVERED": case "NO_RATES_FOR_SCOPE": case "DESTINATION_EXCLUDED": case "INVALID_POSTAL_CODE": case "PROVINCE_POSTAL_MISMATCH": return "no_coverage"
     case "NO_RATE_FOR_WEIGHT": return "weight_out_of_range"
     case "TARIFF_NOT_IN_FORCE": case "ZONE_CONFLICT": case "ZONE_NOT_FOUND": case "RATE_CONFLICT": case "ZERO_COST": case "AMOUNT_OUT_OF_RANGE": case "ORIGIN_MISMATCH": return "invalid_tariff"
     default: return "packaging"
@@ -71,11 +73,14 @@ function breakdownOf(tariff: TariffVersionRow, context: QuoteContext, quote: Alt
     parcels: [{ dims: [pack.declared.dims[0], pack.declared.dims[1], pack.declared.dims[2]], realWeightG: pack.declared.weightG, volumetricWeightG: parcel?.volumetricWeightG ?? null, billableWeightG: parcel?.billableWeightG ?? null }],
     source: `Tarifario propio “${tariff.name}”, versión ${tariff.versionNumber}${tariff.status === "draft" ? " (borrador)" : ""}`,
     evidence: quote.evidence ?? null, zone: quote.zoneName,
+    zoneSource: context.request && zoneAssignment(tariff.document, context.request.destination, result.zone),
     weightRange: quote.detail ? { minWeightG: quote.detail.minWeightG, maxWeightG: quote.detail.maxWeightG } : null,
     referenceDate: tariff.validFrom, freeThreshold: null,
     warnings: [
       "Simulación administrativa: no es una cotización oficial de Correo Argentino.",
       ...(volumetricDivisor ? [`Divisor volumétrico ${volumetricDivisor}, provisional: sin confirmación oficial.`] : []),
+      ...(context.review?.warning ? [context.review.warning] : []),
+      ...(tariff.document.coverage && result.zone?.ruleKind !== "postal_code" ? ["La zona no confirma que Correo entregue en esa localidad: verificalo antes de ofrecerlo."] : []),
       ...(quote.evidence && ["observed", "deduced"].includes(quote.evidence.level) ? [] : [EVIDENCE_WARNING]),
     ],
   }
@@ -88,6 +93,7 @@ function quoteAlternative(alternative: PackingAlternative, partial: boolean, ite
   const without = (message: string, issue: AlternativeQuote["issue"], zoneName: string | null = null): Priced => ({ quote: { status: "unavailable", carrierCostCents: null, zoneName, eta: null, message, issue }, breakdown: null })
   if (alternative.assessment.level === "geometric") return without("No se cotiza un armado que no cumple las reglas físicas.", "packaging")
   if (partial) return without("No se cotiza un cálculo parcial: completá los datos que faltan.", "product_data")
+  if (context.review?.blocked) return without(context.review.blocked, "destination")
   if (alternative.packages.length !== 1) return without("Cotización pendiente de compatibilidad: el tarifario todavía no admite varios bultos.", "multiple_parcels")
   const [pack] = alternative.packages
   const result = quoteCorreoSimulation(context.tariff, {
@@ -181,7 +187,7 @@ export async function runPacking(admin: SupabaseAdmin, request: PackingApiReques
     }]
   }))
   const cheapest = cheapestRecommendation(plan, logistics, context.tariff?.status === "published" && context.tariff.verifiedOn !== null)
-  return { plan: cheapest ? recommend(plan, cheapest) : plan, logistics, quoteNotice: context.notice }
+  return { plan: cheapest ? recommend(plan, cheapest) : plan, logistics, quoteNotice: context.notice, address: context.review?.address ?? null }
 }
 
 // ---------------------------------------------------------------------------

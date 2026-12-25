@@ -17,7 +17,7 @@ import {
   type SimItemInput,
   type SimManualOverrides,
 } from "./types.ts"
-import { cleanText, parseDate, TariffValidationError } from "./validation.ts"
+import { cleanText, parseDate, TARIFF_LIMITS, TariffValidationError } from "./validation.ts"
 import { CORREO_ARGENTINO_PROVINCE_CODES } from "../provinces.ts"
 import { normalizePostalCode } from "./zones.ts"
 import { isUuid } from "./strict-values.ts"
@@ -26,6 +26,13 @@ import { engineCompatibility } from "./engine-versions.ts"
 export const MAX_SIM_ITEMS = 50
 export const MAX_SIM_QUANTITY = 999
 const MAX_CENTS = CORREO_SIM_MAX_AMOUNT_CENTS
+
+/** Ids de las exclusiones que el administrador vio y aceptó levantar. */
+export function parseConfirmedExclusions(value: unknown): string[] {
+  if (value === undefined) return []
+  if (!Array.isArray(value) || value.length > TARIFF_LIMITS.geoRules || !value.every((id): id is string => typeof id === "string" && id.length <= 120)) throw new TariffValidationError("confirmedExclusions", "lista inválida")
+  return value
+}
 
 export interface SimItemRequest {
   productId: number

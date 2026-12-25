@@ -26,13 +26,12 @@ test("la hora es la argentina aunque el instante venga en UTC", () => {
   assert.equal(isSameDayPossible(DEFAULT_LOCAL_SCHEDULE, new Date("2027-02-01T17:00:00Z")), false)
 })
 
-test("miércoles y sábado sin reparto a la mañana; sábado y domingo no son hábiles", () => {
+test("miércoles a la mañana sin reparto; sábado y domingo no son hábiles ni tienen reparto", () => {
   const wednesday = dayAvailability(DEFAULT_LOCAL_SCHEDULE, "2027-02-03")
   assert.deepEqual(wednesday, { businessDay: true, slots: [{ from: "14:00", to: "19:00" }], note: null })
   const saturday = dayAvailability(DEFAULT_LOCAL_SCHEDULE, "2027-02-06")
-  assert.deepEqual(saturday, { businessDay: false, slots: [{ from: "14:00", to: "19:00" }], note: null })
+  assert.deepEqual(saturday, { businessDay: false, slots: [], note: null })
   assert.deepEqual(dayAvailability(DEFAULT_LOCAL_SCHEDULE, "2027-02-07"), { businessDay: false, slots: [], note: null })
-  // Hay reparto a la tarde, pero la entrega en el día exige además día hábil.
   assert.equal(isSameDayPossible(DEFAULT_LOCAL_SCHEDULE, at("2027-02-03T10:00:00")), true)
   assert.equal(isSameDayPossible(DEFAULT_LOCAL_SCHEDULE, at("2027-02-06T10:00:00")), false)
   assert.equal(isSameDayPossible(DEFAULT_LOCAL_SCHEDULE, at("2027-02-07T10:00:00")), false)

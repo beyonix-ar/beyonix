@@ -8,13 +8,7 @@ import type {
   AndreaniIntegrationStatus,
 } from "@/lib/andreani/types"
 import { supabase } from "@/lib/supabase/client"
-import {
-  AdminInfoBlock,
-  AdminPrimaryButton,
-  AdminModal,
-  AdminSecondaryButton,
-} from "../../components/admin-controls"
-import { AndreaniOperationsControl } from "./andreani-operations-control"
+import { AdminInfoBlock, AdminSecondaryButton } from "../../components/admin-controls"
 import { ConfigDisclosure, ConfigSection, ConfigValueList, ConfigValueRow, formatDateTime } from "./config-ui"
 
 async function getAccessToken() {
@@ -24,24 +18,13 @@ async function getAccessToken() {
   return session?.access_token ?? null
 }
 
-interface AndreaniIntegrationCardProps {
-  /** Estado comercial guardado, leído por la pantalla de Configuración (null mientras carga). */
-  commercialEnabled: boolean | null
-}
-
-export function AndreaniIntegrationCard({
-  commercialEnabled: savedCommercialEnabled,
-}: AndreaniIntegrationCardProps) {
+/** Estado técnico y prueba de conexión. La venta y la suspensión de envíos tienen su propio bloque. */
+export function AndreaniIntegrationCard() {
   const [integration, setIntegration] = useState<AndreaniIntegrationStatus | null>(
     null,
   )
   const [testing, setTesting] = useState(false)
   const [error, setError] = useState("")
-  // Cambio confirmado en esta tarjeta; mientras no haya uno, manda lo guardado.
-  const [toggledCommercialEnabled, setCommercialEnabled] = useState<boolean | null>(null)
-  const commercialEnabled = toggledCommercialEnabled ?? savedCommercialEnabled
-  const [togglingCommercial, setTogglingCommercial] = useState(false)
-  const [confirmCommercial, setConfirmCommercial] = useState(false)
   const requestInFlight = useRef(false)
 
   const loadStatus = useCallback(async () => {
@@ -75,42 +58,6 @@ export function AndreaniIntegrationCard({
   useEffect(() => {
     void loadStatus()
   }, [loadStatus])
-
-  const toggleCommercialEnabled = async () => {
-    if (togglingCommercial || commercialEnabled === null) return
-    setTogglingCommercial(true)
-    setError("")
-
-    try {
-      const token = await getAccessToken()
-      if (!token) {
-        setError("No se pudo validar la sesión administrativa.")
-        return
-      }
-
-      const nextEnabled = !commercialEnabled
-      const response = await fetch("/api/admin/settings", {
-        method: "PATCH",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ andreaniCommercial: { enabled: nextEnabled } }),
-      })
-
-      if (!response.ok) {
-        setError("No se pudo actualizar la disponibilidad comercial de Andreani.")
-        return
-      }
-
-      setCommercialEnabled(nextEnabled)
-      setConfirmCommercial(false)
-    } catch {
-      setError("No se pudo actualizar la disponibilidad comercial de Andreani.")
-    } finally {
-      setTogglingCommercial(false)
-    }
-  }
 
   const testConnection = async () => {
     if (requestInFlight.current || testing) return
@@ -156,7 +103,7 @@ export function AndreaniIntegrationCard({
   return (
     <ConfigSection
       icon={<Cable className="size-3.5" />}
-      title="Andreani"
+      title="Estado de la integración"
       data-config-block="andreani"
     >
       <ConfigValueList>
@@ -186,13 +133,6 @@ export function AndreaniIntegrationCard({
             ? "Consultando…"
             : `${shipmentCreation.environment} · ${shipmentCreation.configured ? "Lista" : "Bloqueada"}`}
         </ConfigValueRow>
-        <ConfigValueRow
-          label="Venta"
-          tone={commercialEnabled === null ? "neutral" : commercialEnabled ? "success" : "warning"}
-          data-andreani-commercial={commercialEnabled === null ? "loading" : commercialEnabled ? "active" : "inactive"}
-        >
-          {commercialEnabled === null ? "Consultando…" : commercialEnabled ? "Activa" : "Desactivada"}
-        </ConfigValueRow>
       </ConfigValueList>
 
       <div className="mt-2 flex flex-wrap gap-2" data-andreani-actions>
@@ -205,17 +145,6 @@ export function AndreaniIntegrationCard({
           {testing ? <LoaderCircle className="size-3.5 animate-spin" /> : <Cable className="size-3.5" />}
           {testing ? "Probando QA…" : "Probar conexión QA"}
         </AdminSecondaryButton>
-        <AdminSecondaryButton
-          type="button"
-          size="sm"
-          data-andreani-commercial-toggle
-          onClick={() => setConfirmCommercial(true)}
-          disabled={togglingCommercial || commercialEnabled === null}
-        >
-          {togglingCommercial ? <LoaderCircle className="size-3.5 animate-spin" /> : null}
-          {commercialEnabled === false ? "Activar venta" : "Desactivar venta"}
-        </AdminSecondaryButton>
-        <AndreaniOperationsControl />
       </div>
 
       {lastTest ? (
@@ -238,20 +167,10 @@ export function AndreaniIntegrationCard({
         {shipmentCreation?.message ? <p>Creación de envíos: {shipmentCreation.message}</p> : null}
         {lastTest ? <p>Última prueba: {lastTest.message}</p> : <p>Sin pruebas de conexión en esta sesión.</p>}
         <p>
-          {commercialEnabled === false
-            ? "Venta desactivada: no se aceptan compras nuevas con Andreani."
-            : "Venta activa: se cotiza y se aceptan compras con Andreani."}{" "}
-          Los pedidos ya vendidos se siguen despachando, salvo que suspendas la creación de envíos.
-        </p>
-        <p>
           La prueba de conexión verifica QA. La creación en PROD requiere una prueba controlada con sus
           propias credenciales, contrato y sucursal: un resultado QA exitoso no valida PROD.
         </p>
       </ConfigDisclosure>
-      <AdminModal open={confirmCommercial} title={commercialEnabled ? "Desactivar Andreani" : "Activar Andreani"} onClose={() => { if (!togglingCommercial) setConfirmCommercial(false) }} footer={<div className="flex gap-2"><AdminSecondaryButton disabled={togglingCommercial} onClick={() => setConfirmCommercial(false)}>Cancelar</AdminSecondaryButton><AdminPrimaryButton disabled={togglingCommercial} onClick={() => void toggleCommercialEnabled()}>{togglingCommercial ? "Guardando…" : "Confirmar cambio"}</AdminPrimaryButton></div>}>
-        <p>{commercialEnabled ? "Se dejará de ofrecer Andreani en compras nuevas. Los pedidos ya vendidos se podrán despachar igual: para frenarlos usá “Suspender envíos”." : "Se habilitará la compra con Andreani con la configuración vigente. Verificá que el ambiente de creación indicado sea el esperado."}</p>
-        {error && <p role="alert">{error}</p>}
-      </AdminModal>
 
       {error ? (
         <AdminInfoBlock tone="danger" className="mt-2 py-2 text-xs">

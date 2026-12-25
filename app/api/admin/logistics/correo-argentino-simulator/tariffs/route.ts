@@ -49,6 +49,7 @@ export async function POST(request: Request) {
     document = kind === "new" ? (source.document == null ? createEmptyTariffDocument() : parseTariffDocument(source.document)) : null
     // Las cotizaciones registradas sólo las escribe el servidor.
     delete document?.evidence
+    delete document?.coverage
   } catch (error) {
     return badRequest(error) ?? Response.json({ error: "Solicitud inválida." }, { status: 400, headers: NO_STORE })
   }

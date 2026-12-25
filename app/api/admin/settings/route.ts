@@ -1,4 +1,5 @@
 import { requireInternalUser } from "@/lib/auth/admin-api"
+import { createAdminClient } from "@/lib/supabase/admin"
 import { normalizeFinancedPricePolicy } from "@/lib/pricing/financed-price-policy"
 import {
   getMercadoPagoCostsOverview,
@@ -33,8 +34,44 @@ import {
   resolveCarrierAvailabilityContext,
 } from "@/lib/shipping/carrier-availability"
 import { resolveAndreaniReferenceEnvironment } from "@/lib/andreani/client"
+import { isRepeatedSave, readSettingVersions, saveVersionedSetting } from "@/lib/versioned-setting"
 
 const MANAGE_ROLES = ["admin", "super_admin"] as const
+
+/** Bloques de envíos: sólo se guardan contra la versión que tenía a la vista quien edita (Logística → Transportistas). */
+const VERSIONED_BLOCKS = {
+  shipping: "shipping",
+  shippingQuote: SHIPPING_QUOTE_SETTINGS_KEY,
+  shippingCarriers: SHIPPING_CARRIERS_SETTINGS_KEY,
+  // La venta de Andreani se cambia desde Transportistas; por acá sólo llega de una pantalla anterior.
+  andreaniCommercial: "andreani_commercial",
+} as const
+type VersionedBlock = keyof typeof VERSIONED_BLOCKS
+const isVersionedBlock = (value: string): value is VersionedBlock => Object.hasOwn(VERSIONED_BLOCKS, value)
+const isVersion = (value: unknown): value is string | null => value === null || (typeof value === "string" && Number.isFinite(Date.parse(value)))
+
+/** Falta la versión de un bloque de envíos: la pantalla es anterior a este control. No se guarda nada. */
+class VersionRequiredError extends Error {}
+
+/**
+ * `versions: { bloque: versión }` del pedido. null = no toca ningún bloque de
+ * envíos. Cada uno se guarda solo: si se rechaza por versión, no queda nada a
+ * medio aplicar ni otro bloque se cuela sin control.
+ */
+function parseBlockVersion(value: unknown, blocks: string[]): { block: VersionedBlock; version: string | null } | null {
+  const [block] = blocks.filter(isVersionedBlock)
+  if (!block) {
+    if (value !== undefined) throw new Error("invalid")
+    return null
+  }
+  if (value === undefined) throw new VersionRequiredError()
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("invalid")
+  const entries = Object.entries(value)
+  if (entries.length === 0) throw new VersionRequiredError()
+  const [[name, version]] = entries
+  if (entries.length !== 1 || blocks.length !== 1 || block !== name || !isVersion(version)) throw new Error("invalid")
+  return { block, version }
+}
 
 /** Ambiente de cotización Andreani (la prueba de conexión detallada vive en su propia tarjeta). */
 function andreaniIntegrationStatus() {
@@ -56,6 +93,10 @@ function getCarrierContext() {
 // cada entrega nunca forma parte de la configuración pública.
 async function loadAdminSettings() {
   const carrierContext = getCarrierContext()
+  // Las versiones se leen ANTES que los valores: si alguien guarda en el medio,
+  // la versión queda vieja y el próximo guardado se rechaza en vez de pisarlo.
+  const stored = await readSettingVersions(createAdminClient(), Object.values(VERSIONED_BLOCKS))
+  const versions = Object.fromEntries(Object.entries(VERSIONED_BLOCKS).map(([block, key]) => [block, stored[key]])) as Record<VersionedBlock, string | null>
   const [settings, mercadoPagoCosts, shippingQuote, { settings: localDelivery, version: localDeliveryVersion }, carrierSettings] = await Promise.all([
     getSiteSettings({ fresh: true }),
     getMercadoPagoCostsOverview(),
@@ -73,7 +114,7 @@ async function loadAdminSettings() {
     },
     localDeliveryEnabled: localDelivery.enabled,
   })
-  return { settings, mercadoPagoCosts, shippingQuote, localDelivery, localDeliveryVersion, shippingCarriers }
+  return { settings, mercadoPagoCosts, shippingQuote, localDelivery, localDeliveryVersion, shippingCarriers, versions }
 }
 
 export async function GET(request: Request) {
@@ -91,15 +132,21 @@ export async function PATCH(request: Request) {
   let shippingQuoteChange: ShippingQuoteSettings | null = null
   let localDeliveryChange: LocalDeliverySettings | null = null
   let localDeliveryKeepsReservationDays = false
-  /** Versión que tenía a la vista quien edita; undefined = cliente anterior que no la informa. */
-  let localDeliveryVersion: string | null | undefined
+  let localDeliveryVersion: string | null = null
   let shippingCarriersChange: ShippingCarriersSettings | null = null
+  let blockVersion: ReturnType<typeof parseBlockVersion> = null
   try {
     const body: unknown = await request.json()
     if (!body || typeof body !== "object" || Array.isArray(body)) throw new Error("invalid")
-    const { shippingQuote, localDelivery, localDeliveryVersion: version, shippingCarriers, ...rest } = body as Record<string, unknown>
-    if (version !== undefined && version !== null && (typeof version !== "string" || !Number.isFinite(Date.parse(version)))) throw new Error("invalid")
-    localDeliveryVersion = version
+    const { shippingQuote, localDelivery, localDeliveryVersion: version, shippingCarriers, versions, ...rest } = body as Record<string, unknown>
+    if (version !== undefined && !isVersion(version)) throw new Error("invalid")
+    const blocks = Object.entries({ ...rest, shippingQuote, localDelivery, shippingCarriers }).flatMap(([key, value]) => (value === undefined ? [] : [key]))
+    if (localDelivery !== undefined) {
+      if (version === undefined) throw new VersionRequiredError()
+      if (blocks.length !== 1) throw new Error("invalid")
+      localDeliveryVersion = version
+    }
+    blockVersion = parseBlockVersion(versions, blocks)
     if (shippingQuote !== undefined) shippingQuoteChange = parseShippingQuoteSettingsPatch(shippingQuote)
     if (shippingCarriers !== undefined) {
       shippingCarriersChange = parseShippingCarriersSettingsPatch(shippingCarriers, getCarrierContext())
@@ -113,6 +160,12 @@ export async function PATCH(request: Request) {
       ? normalizeSiteSettingsPatch(rest)
       : []
   } catch (error) {
+    if (error instanceof VersionRequiredError) {
+      return Response.json({
+        code: "SETTINGS_VERSION_REQUIRED",
+        error: "Esta pantalla quedó desactualizada y no guardó nada. Anotá tus cambios, actualizá la página y volvé a hacerlos sobre los valores actuales.",
+      }, { status: 428 })
+    }
     const message = error instanceof Error &&
       (error.name === "ShippingMarkupError" || error instanceof LocalDeliverySettingsError ||
         error instanceof ShippingCarriersSettingsError)
@@ -158,9 +211,10 @@ export async function PATCH(request: Request) {
     try {
       saved = await saveLocalDeliverySettings(auth.admin, {
         settings: localDeliveryChange,
-        version: localDeliveryVersion === undefined ? localDeliveryBefore.version : localDeliveryVersion,
+        version: localDeliveryVersion,
         actorId: auth.user.id, updatedAt,
       })
+      if (!saved && await isRepeatedSave(auth.admin, { key: LOCAL_DELIVERY_SETTINGS_KEY, value: localDeliveryChange, actorId: auth.user.id })) return Response.json(await loadAdminSettings())
     } catch {
       return Response.json({ error: "No se pudo guardar la configuración." }, { status: 500 })
     }
@@ -189,7 +243,24 @@ export async function PATCH(request: Request) {
   const otherChanges: Array<{ key: string; value: unknown }> = changes.filter(({ field }) => field !== "financedPricePolicy")
   if (shippingQuoteChange) otherChanges.push({ key: SHIPPING_QUOTE_SETTINGS_KEY, value: shippingQuoteChange })
   if (shippingCarriersChange) otherChanges.push({ key: SHIPPING_CARRIERS_SETTINGS_KEY, value: shippingCarriersChange })
-  const { error } = otherChanges.length ? await auth.admin.from("site_settings").upsert(
+  if (blockVersion) {
+    // Un único bloque (ver parseBlockVersion): se guarda sólo si nadie lo cambió desde que se leyó.
+    const [change] = otherChanges
+    let saved: boolean
+    try {
+      saved = await saveVersionedSetting(auth.admin, { key: change.key, value: change.value as object, version: blockVersion.version, actorId: auth.user.id, updatedAt })
+      if (!saved && await isRepeatedSave(auth.admin, { key: change.key, value: change.value as object, actorId: auth.user.id })) return Response.json(await loadAdminSettings())
+    } catch {
+      return Response.json({ error: "No se pudo guardar la configuración." }, { status: 500 })
+    }
+    if (!saved) {
+      return Response.json({
+        code: "SETTINGS_CHANGED",
+        error: "Otra persona cambió este bloque mientras editabas. No se guardó nada: revisá los valores actuales.",
+      }, { status: 409 })
+    }
+  }
+  const { error } = otherChanges.length && !blockVersion ? await auth.admin.from("site_settings").upsert(
     otherChanges.map(({ key, value }) => ({
       key, value, updated_by: auth.user.id, updated_at: updatedAt,
     })),

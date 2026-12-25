@@ -275,17 +275,28 @@ export async function getCheckoutProvinceLocalities(
   province: string,
   dependencies: CheckoutDestinationDependencies = {},
 ) {
+  return filterLocalitiesWithUsablePostalCode(
+    resolveProvince(province).key,
+    await getOfficialProvinceLocalities(province, dependencies),
+  )
+}
+
+/**
+ * Localidades oficiales de una provincia, sin descartar las que Andreani no
+ * atiende. Sólo consulta el listado oficial (Georef): sirve para ubicar un
+ * destino con independencia de cualquier transportista.
+ */
+export async function getOfficialProvinceLocalities(
+  province: string,
+  dependencies: CheckoutDestinationDependencies = {},
+): Promise<CheckoutLocalityOption[]> {
   const resolvedProvince = resolveProvince(province)
 
-  // CABA siempre es una única localidad Andreani: no depende de Georef.
-  if (resolvedProvince.key === "CABA") {
-    return filterLocalitiesWithUsablePostalCode(resolvedProvince.key, [
-      ...CABA_LOCALITIES,
-    ])
-  }
+  // CABA siempre es una única localidad: no depende de Georef.
+  if (resolvedProvince.key === "CABA") return [...CABA_LOCALITIES]
 
   const fetchImpl = dependencies.fetch ?? fetch
-  const localities = await getCachedTerritorialData(
+  return getCachedTerritorialData(
     resolvedProvince.key,
     provinceLocalityCache,
     provinceLocalityRequests,
@@ -321,8 +332,6 @@ export async function getCheckoutProvinceLocalities(
       }
     },
   )
-
-  return filterLocalitiesWithUsablePostalCode(resolvedProvince.key, localities)
 }
 
 async function fetchGeorefJson(

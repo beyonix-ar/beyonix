@@ -12,7 +12,7 @@ import { EMPTY_POLICY, quoteCorreoSimulation } from "./engine.ts"
 import { buildSimParcel } from "./parcel.ts"
 import { inRange } from "./rates.ts"
 import type { CorreoSimDeliveryMode, CorreoSimService, EvidenceCase, GeoRule, QuoteResult, RateRule, SimZone, TariffDocument } from "./types.ts"
-import { resolveZone } from "./zones.ts"
+import { coverageMatchesOrigin, normalizeLocality, resolveZone } from "./zones.ts"
 
 export type ObservedPackage = Pick<EvidenceCase, "service" | "deliveryMode" | "postalCode" | "provinceCode" | "locality" | "dims" | "weightG" | "contentValueCents">
 /** Lo que informa quien registra una cotización; el resto de EvidenceCase lo pone el servidor. */
@@ -133,6 +133,8 @@ export function quoteEvidence(document: TariffDocument, destination: Pick<Observ
 export function coverageNotice(result: Pick<QuoteResult, "status" | "errors" | "parcel">): string | null {
   switch (result.status === "quoted" ? null : result.errors[0]?.code) {
     case "NO_ZONE": return "Cobertura pendiente: todavía no hay una zona confirmada para este código postal."
+    case "ORIGIN_NOT_COVERED": return "Cobertura pendiente: la zonificación se cargó para otro origen."
+    case "DESTINATION_EXCLUDED": return "Destino excluido en Cobertura y zonas."
     case "NO_RATE_FOR_WEIGHT": return `Cobertura pendiente: la tarifa no tiene un escalón para ${result.parcel ? `${new Intl.NumberFormat("es-AR", { maximumFractionDigits: 3 }).format(result.parcel.billableWeightG / 1000)} kg facturables` : "este peso"}.`
     case "NO_RATES_FOR_SCOPE": return "Cobertura pendiente: la tarifa no tiene importes para este servicio y modalidad."
     default: return null
@@ -244,6 +246,7 @@ export function sameObservation(left: ObservedQuote, right: ObservedQuote) {
   const content = (item: ObservedQuote) => JSON.stringify([
     item.service, item.deliveryMode, item.postalCode, item.provinceCode, text(item.locality), [...item.dims].sort((a, b) => a - b), item.weightG,
     item.contentValueCents, item.observedCents, item.observedOn, text(item.source), text(item.notes),
+    text(item.cost?.orderRef ?? null), item.cost?.chargedCents ?? null, item.cost?.bonusCents ?? null,
   ])
   return content(left) === content(right)
 }
@@ -285,7 +288,11 @@ export const MIN_INDEPENDENT_MATCHES = 2
 
 export interface EvidenceSuggestion {
   id: string
-  kind: "assign_zone" | "update_rate"
+  /**
+   * assign_zone: excepción por código postal. assign_locality / assign_province: la misma corrección, más amplia.
+   * update_rate: importe de un escalón. review: algo para revisar a mano; no se aplica.
+   */
+  kind: "assign_zone" | "assign_locality" | "assign_province" | "update_rate" | "review"
   /** false: hay un indicio, pero falta evidencia. No se puede aplicar. */
   ready: boolean
   title: string
@@ -293,8 +300,12 @@ export interface EvidenceSuggestion {
   zoneCode: string
   caseIds: string[]
   destination: { postalCode: string; provinceCode: string } | null
+  /** Alcance de una corrección más amplia que un código postal. */
+  area?: { provinceCode: string; locality: string | null }
   rate: { id: string; baseCents: number } | null
 }
+/** Correcciones que alcanzan destinos que nadie cotizó: se eligen una por una, nunca con «Aplicar todas». */
+export const isBroadSuggestion = ({ kind }: Pick<EvidenceSuggestion, "kind">) => kind === "assign_locality" || kind === "assign_province"
 
 const pesos = (cents: number) => new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS", minimumFractionDigits: 0, maximumFractionDigits: 2 }).format(cents / 100)
 const kilos = (grams: number) => `${new Intl.NumberFormat("es-AR", { maximumFractionDigits: 3 }).format(grams / 1000)} kg`
@@ -303,6 +314,8 @@ export function evidenceSuggestions(document: TariffDocument): EvidenceSuggestio
   const fresh = locateCases(document).filter(({ item, billableWeightG }) => item.role === "validation" && billableWeightG != null && document.rates.some((rate) => rate.active && inScope(item)(rate)))
   const suggestions: EvidenceSuggestion[] = []
   const rezoned = new Set<string>()
+  const { exclude } = splitExcluded(document, fresh)
+  const moved: Array<{ zone: SimZone; item: EvidenceCase; caseIds: string[] }> = []
 
   // 1. Destinos cuyos importes coinciden con otra zona (o con alguna, si no tenían).
   const destinations = new Map<string, LocatedCase[]>()
@@ -310,6 +323,17 @@ export function evidenceSuggestions(document: TariffDocument): EvidenceSuggestio
   for (const [key, registered] of destinations) {
     const mismatches = registered.filter((entry) => !matches(entry))
     if (mismatches.length === 0) continue
+    // Excluido por la administración: que MiCorreo lo cotice no lo vuelve a habilitar.
+    if (exclude.has(key)) {
+      const { item } = mismatches[0]
+      rezoned.add(key)
+      suggestions.push({
+        id: `excluido-${key}`, kind: "review", ready: false, zoneCode: "", caseIds: mismatches.map((entry) => entry.item.id), destination: null, rate: null,
+        title: `CP ${item.postalCode}${item.locality ? ` (${item.locality})` : ""} sigue excluido`,
+        detail: "MiCorreo lo cotizó, pero está excluido por la administración. Para volver a cotizarlo hay que quitar la exclusión en Cobertura y zonas.",
+      })
+      continue
+    }
     // Las que coincidían antes del cambio no contradicen una zona nueva: se mira desde la primera diferencia.
     const since = mismatches.reduce((min, entry) => (entry.item.observedOn < min ? entry.item.observedOn : min), mismatches[0].item.observedOn)
     const entries = registered.filter((entry) => entry.item.observedOn >= since)
@@ -323,6 +347,7 @@ export function evidenceSuggestions(document: TariffDocument): EvidenceSuggestio
     const [{ zone, tiers }] = candidates
     const { item } = entries[0]
     const ready = candidates.length === 1 && tiers >= MIN_INDEPENDENT_MATCHES
+    if (candidates.length === 1) moved.push({ zone, item, caseIds: entries.map((entry) => entry.item.id) })
     suggestions.push({
       id: `zona-${key}-${zone.code}`, kind: "assign_zone", ready, zoneCode: zone.code, caseIds: entries.map((entry) => entry.item.id), destination: { postalCode: item.postalCode, provinceCode: item.provinceCode }, rate: null,
       title: `CP ${item.postalCode}${item.locality ? ` (${item.locality})` : ""} → ${zone.name}`,
@@ -331,6 +356,8 @@ export function evidenceSuggestions(document: TariffDocument): EvidenceSuggestio
           : "Coincide en un solo escalón. Cotizá el mismo destino con un peso de otro escalón para poder confirmarlo.",
     })
   }
+
+  if (document.coverage && coverageMatchesOrigin(document)) suggestions.push(...broadSuggestions(document, fresh, moved))
 
   // 2. Escalones cuyo importe cambió. Con recargos o cargo por valor, el importe base no se puede despejar.
   for (const rate of document.rates) {
@@ -350,12 +377,69 @@ export function evidenceSuggestions(document: TariffDocument): EvidenceSuggestio
         : ready ? `${independent} cotizaciones independientes dan el mismo importe nuevo.` : "Una sola cotización da otro importe. Hace falta otra, con distinto destino o paquete, para confirmarlo.",
     })
   }
+  // 3. El importe es de otro escalón de la misma zona: el problema es el peso considerado, no la tarifa.
+  for (const { item, zoneCode, billableWeightG } of document.coverage ? fresh.filter((entry) => !matches(entry) && !rezoned.has(`${entry.item.postalCode}-${entry.item.provinceCode}`)) : []) {
+    const tier = zoneCode === null ? undefined : compareCase(document, item).compatible.find((rate) => rate.zoneCode === zoneCode && !rate.sameTier)
+    if (!tier) continue
+    const volumetric = billableWeightG! > item.weightG
+    suggestions.push({
+      id: `revisar-${item.id}`, kind: "review", ready: false, zoneCode: zoneCode!, caseIds: [item.id], destination: null, rate: null,
+      title: volumetric ? "Revisar las medidas del paquete o el divisor volumétrico" : "Revisar el embalaje o el peso declarado",
+      detail: `CP ${item.postalCode}: MiCorreo cobró el escalón de ${kilos(tier.minWeightG)} a ${kilos(tier.maxWeightG)} y la tarifa calculó ${kilos(billableWeightG!)} facturables (${kilos(item.weightG)} en balanza).`,
+    })
+  }
   return suggestions
+}
+
+/** Destinos cotizados que hoy están excluidos, o que podrían estarlo por una localidad que la cotización no informa. */
+function splitExcluded(document: TariffDocument, entries: readonly LocatedCase[]) {
+  const exclude = new Set<string>()
+  for (const { item } of entries) {
+    const zone = resolveZone(document, item, document.origin.code)
+    const unknownLocality = !normalizeLocality(item.locality) && !(zone.ok && RULED_BY_POSTAL.has(zone.rule.kind))
+      && document.geoRules.some((rule) => rule.effect === "exclude" && rule.kind === "locality" && rule.provinceCode === item.provinceCode && (!rule.originCode || rule.originCode === document.origin.code))
+    if (unknownLocality || (!zone.ok && zone.rule?.effect === "exclude")) exclude.add(`${item.postalCode}-${item.provinceCode}`)
+  }
+  return { exclude }
+}
+const RULED_BY_POSTAL: ReadonlySet<GeoRule["kind"]> = new Set(["postal_code", "postal_range"])
+
+/** Si varios códigos postales cotizados piden el mismo cambio y ninguno lo contradice, se puede corregir la localidad o la provincia. */
+function broadSuggestions(document: TariffDocument, fresh: readonly LocatedCase[], moved: ReadonlyArray<{ zone: SimZone; item: EvidenceCase; caseIds: string[] }>): EvidenceSuggestion[] {
+  const { origin } = document
+  const areas = new Map<string, { provinceCode: string; locality: string | null }>()
+  for (const { item } of moved) {
+    if (normalizeLocality(item.locality)) areas.set(`${item.provinceCode}|${normalizeLocality(item.locality)}`, { provinceCode: item.provinceCode, locality: item.locality })
+    areas.set(item.provinceCode, { provinceCode: item.provinceCode, locality: null })
+  }
+  return [...areas].flatMap(([key, area]): EvidenceSuggestion[] => {
+    const inside = (item: EvidenceCase) => item.provinceCode === area.provinceCode && (area.locality === null || normalizeLocality(item.locality) === normalizeLocality(area.locality))
+      && !(item.postalCode === origin.postalCode && item.provinceCode === origin.provinceCode)
+    const entries = moved.filter(({ item }) => inside(item))
+    const zones = new Set(entries.map(({ zone }) => zone.code))
+    const contradicted = fresh.some((entry) => inside(entry.item) && matches(entry))
+    if (entries.length < MIN_INDEPENDENT_MATCHES || zones.size !== 1 || contradicted) return []
+    const [{ zone }] = entries
+    return [{
+      id: `${area.locality === null ? "provincia" : "localidad"}-${key}-${zone.code}`.replace(/[^A-Za-z0-9-]+/g, "_"), kind: area.locality === null ? "assign_province" : "assign_locality", ready: true, zoneCode: zone.code,
+      caseIds: entries.flatMap((entry) => entry.caseIds), destination: null, area, rate: null,
+      title: `${area.locality === null ? `Toda la provincia ${area.provinceCode}` : `Toda la localidad de ${area.locality}`} → ${zone.name}`,
+      detail: `${entries.length} códigos postales cotizados coinciden con ${zone.name} y ninguno lo contradice. También cambia destinos que no se cotizaron: elegila sólo si estás de acuerdo.`,
+    }]
+  })
+}
+
+function freeId(rules: readonly GeoRule[], base: string) {
+  const taken = new Set(rules.map((rule) => rule.id))
+  let id = base
+  for (let suffix = 2; taken.has(id); suffix += 1) id = `${base}-${suffix}`
+  return id
 }
 
 /**
  * Aplica sugerencias listas. Las cotizaciones usadas pasan a ser de
  * construcción: desde ese momento ya no miden la precisión de la tarifa.
+ * Las exclusiones nunca se quitan ni se reemplazan desde acá.
  */
 export function applySuggestions(document: TariffDocument, ids: readonly string[]): TariffDocument | null {
   const available = evidenceSuggestions(document)
@@ -366,14 +450,20 @@ export function applySuggestions(document: TariffDocument, ids: readonly string[
   for (const suggestion of chosen) {
     if (!suggestion) return null
     suggestion.caseIds.forEach((id) => used.add(id))
-    const { rate, destination } = suggestion
+    const { rate, destination, area } = suggestion
     if (rate) next = { ...next, rates: next.rates.map((item) => (item.id === rate.id ? { ...item, baseCents: rate.baseCents } : item)) }
+    if (area) {
+      const replaced = (rule: GeoRule) => rule.effect === "include" && rule.provinceCode === area.provinceCode && (!rule.originCode || rule.originCode === document.origin.code)
+        && (area.locality === null ? rule.kind === "province" : rule.kind === "locality" && normalizeLocality(rule.locality) === normalizeLocality(area.locality))
+      const kept = next.geoRules.filter((rule) => !replaced(rule))
+      next = { ...next, geoRules: [...kept, {
+        id: freeId(kept, area.locality === null ? `prov-${area.provinceCode}` : `loc-${area.provinceCode}`), kind: area.locality === null ? "province" : "locality", effect: "include", zoneCode: suggestion.zoneCode, provinceCode: area.provinceCode, locality: area.locality,
+        postalCode: null, postalFrom: null, postalTo: null, originCode: document.origin.code, notes: `Corregida con ${suggestion.caseIds.length} cotizaciones de MiCorreo.`,
+      }] }
+    }
     if (destination) {
-      const kept = next.geoRules.filter((rule) => !(rule.kind === "postal_code" && rule.postalCode === destination.postalCode && (rule.provinceCode === null || rule.provinceCode === destination.provinceCode)))
-      const taken = new Set(kept.map((rule) => rule.id))
-      const base = `cp-${destination.postalCode}`
-      let id = base
-      for (let suffix = 2; taken.has(id); suffix += 1) id = `${base}-${suffix}`
+      const kept = next.geoRules.filter((rule) => !(rule.effect === "include" && rule.kind === "postal_code" && rule.postalCode === destination.postalCode && (rule.provinceCode === null || rule.provinceCode === destination.provinceCode)))
+      const id = freeId(kept, `cp-${destination.postalCode}`)
       const locality = evidenceCases(document).find((item) => sameDestination(item, destination) && item.locality)?.locality
       next = { ...next, geoRules: [...kept, postalRule(destination, suggestion.zoneCode, id, `${locality ? `${locality}. ` : ""}Asignado por coincidencia en ${suggestion.caseIds.length} cotizaciones de MiCorreo.`)] }
     }

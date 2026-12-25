@@ -1,7 +1,7 @@
 import type { ReactNode } from "react"
 
 import { formatPrice } from "@/app/admin/sections/productos/helpers"
-import type { ShippingBreakdown } from "@/lib/shipping/shipping-breakdown"
+import { shippingResult, type ShippingBreakdown } from "@/lib/shipping/shipping-breakdown"
 
 const number = (value: number, digits = 2) => new Intl.NumberFormat("es-AR", { maximumFractionDigits: digits }).format(value)
 const money = (value: number) => `$\u00a0${new Intl.NumberFormat("es-AR", { minimumFractionDigits: Number.isInteger(value) ? 0 : 2, maximumFractionDigits: 2 }).format(Math.abs(value))}`
@@ -17,6 +17,7 @@ export function ShippingBreakdownDetails({ breakdown, open = false }: { breakdow
     ...(price.markupPercent === null ? [] : [[`Recargo logístico (${number(price.markupPercent)} %)`, signed(price.markupAmount)], ["Ajuste por redondeo", signed(price.roundingAmount)]] as Array<[string, string]>),
     ...(price.bonusAmount > 0 ? [[price.bonusKind === "subsidy" ? "Subsidio de envío" : "Bonificación", `− ${money(price.bonusAmount)}`]] as Array<[string, string]> : []),
   ]
+  const result = shippingResult(price)
   const facts: Array<[string, ReactNode]> = [
     ["Transportista", breakdown.carrier],
     ["Modalidad", breakdown.modality],
@@ -31,6 +32,7 @@ export function ShippingBreakdownDetails({ breakdown, open = false }: { breakdow
       ]
     }),
     ...(breakdown.zone ? [["Zona tarifaria", breakdown.zone] as [string, string]] : []),
+    ...(breakdown.zoneSource ? [["Origen de la zona", breakdown.zoneSource.label] as [string, string]] : []),
     ...(weightRange ? [["Escalón de peso", `${kg(weightRange.minWeightG)} a ${kg(weightRange.maxWeightG)}`] as [string, string]] : []),
     ...(breakdown.referenceDate ? [["Fecha de referencia", breakdown.referenceDate.split("-").reverse().join("/")] as [string, string]] : []),
     ...(breakdown.freeThreshold !== null ? [["Gratis desde", money(breakdown.freeThreshold)] as [string, string]] : []),
@@ -43,6 +45,11 @@ export function ShippingBreakdownDetails({ breakdown, open = false }: { breakdow
         <dl className="space-y-1.5" data-breakdown-price>
           {amounts.map(([label, value]) => <div key={label} className="flex justify-between gap-4"><dt>{label}</dt><dd className="whitespace-nowrap font-semibold tabular-nums text-white">{value}</dd></div>)}
           <div className="flex justify-between gap-4 border-t border-white/10 pt-1.5 font-black text-white"><dt>Paga el cliente</dt><dd className="whitespace-nowrap tabular-nums">{price.finalAmount === 0 ? "Gratis" : money(price.finalAmount)}</dd></div>
+          {result ? <>
+            <div className="flex justify-between gap-4 pt-1.5"><dt>Costo estimado del transportista</dt><dd className="whitespace-nowrap font-semibold tabular-nums text-white">{money(result.carrierCost)}</dd></div>
+            <div className="flex justify-between gap-4" data-breakdown-absorbed><dt>{result.absorbed > 0 ? "Costo estimado que absorbe BEYONIX" : "Diferencia sobre ese costo"}</dt><dd className="whitespace-nowrap font-semibold tabular-nums text-white">{result.absorbed > 0 ? money(result.absorbed) : signed(result.difference)}</dd></div>
+            <p className="text-xs text-white/65">Es una estimación, no la ganancia: no descuenta embalaje, comisiones ni impuestos.</p>
+          </> : null}
         </dl>
         <dl className="space-y-1.5" data-breakdown-facts>
           {facts.map(([label, value]) => <div key={label} className="flex justify-between gap-4"><dt className="shrink-0">{label}</dt><dd className="min-w-0 text-right font-semibold text-white">{value}</dd></div>)}

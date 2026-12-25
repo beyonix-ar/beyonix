@@ -3,7 +3,7 @@ import test, { mock } from "node:test"
 import { JSDOM } from "jsdom"
 import { act } from "react"
 
-// Admin → Configuración con el componente real y un servidor en memoria que
+// Bloques reales de envíos y stock (los que usan Transportistas y Configuración) y un servidor en memoria que
 // aplica la misma regla de versión que PATCH /api/admin/settings: el guardado
 // de Envío BEYONIX se rechaza (409) si la fila ya no es la que se leyó.
 
@@ -48,7 +48,7 @@ function createServer() {
 }
 
 const dom = new JSDOM('<!doctype html><html><body><div id="root"></div></body></html>', { url: "http://localhost" })
-for (const [key, value] of Object.entries({ window: dom.window, self: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement, Node: dom.window.Node, navigator: dom.window.navigator, BroadcastChannel: undefined, IS_REACT_ACT_ENVIRONMENT: true })) {
+for (const [key, value] of Object.entries({ window: dom.window, self: dom.window, document: dom.window.document, HTMLElement: dom.window.HTMLElement, Element: dom.window.Element, HTMLAnchorElement: dom.window.HTMLAnchorElement, Node: dom.window.Node, navigator: dom.window.navigator, BroadcastChannel: undefined, IS_REACT_ACT_ENVIRONMENT: true })) {
   Object.defineProperty(globalThis, key, { value, writable: true, configurable: true })
 }
 process.env.NEXT_PUBLIC_SUPABASE_URL = "https://local-test.invalid"
@@ -63,9 +63,11 @@ async function open(server: ReturnType<typeof createServer>) {
     if (path === "/api/admin/settings") return server.handle(init)
     return Response.json(path.includes("banner") || path.includes("local-test.invalid") ? [] : {})
   })
-  const { AdminModificaciones } = await import("../../app/admin/sections/modificaciones/admin-modificaciones")
+  const { ShippingBlocks } = await import("./shipping-blocks.test-support")
+  const { AppRouterContext } = await import("next/dist/shared/lib/app-router-context.shared-runtime")
+  const router = { bfcacheId: "test-router", back() {}, forward() {}, refresh() {}, hmrRefresh() {}, push() {}, replace() {}, async prefetch() {} }
   const root = createRoot(document.getElementById("root")!)
-  await act(async () => root.render(<AdminModificaciones />))
+  await act(async () => root.render(<AppRouterContext.Provider value={router}><ShippingBlocks /></AppRouterContext.Provider>))
   const block = (name: string) => document.querySelector<HTMLElement>(`[data-config-block="${name}"]`)!
   const click = (name: string, selector: string) => act(async () => block(name).querySelector<HTMLButtonElement>(selector)!.click())
   const setter = Object.getOwnPropertyDescriptor(dom.window.HTMLInputElement.prototype, "value")!.set!
@@ -104,7 +106,6 @@ test("secuencia de la auditoría: habilitada v1 → llega deshabilitada v2 → e
   try {
     server.otherAdmin({ enabled: false })
     await saveOtherSection(page, "80000")
-    assert.match(page.text("local-delivery"), /Desactivado/)
     await page.edit("local-delivery")
     await page.type(PRICE, "3100")
     await page.save("local-delivery")
@@ -144,7 +145,7 @@ test("cambios propios + actualización externa: conflicto visible, sin guardar; 
     assert.equal(page.value(PRICE), "3100", "el borrador se conserva")
     assert.equal(page.canSave("local-delivery"), false, "no se guarda hasta resolver")
     const rows = [...conflict.querySelectorAll("[data-conflict-field]")].map((row) => [row.getAttribute("data-conflict-field"), row.getAttribute("data-conflict-keeps")])
-    assert.deepEqual(rows, [["enabled", "current"], ["customerPrice", "draft"], ["postalCodes", "current"]])
+    assert.deepEqual(rows, [["customerPrice", "draft"], ["postalCodes", "current"]])
     assert.match((conflict.textContent ?? "").replace(/\u00a0/g, " "), /\$ 3\.100.*\$ 2\.500/)
     assert.equal(locals(server).length, 0, "nada se reenvía solo")
     await page.click("local-delivery", "[data-conflict-keep]")
@@ -179,7 +180,7 @@ test("409 del servidor: conserva el borrador, trae los valores actuales y muestr
   try {
     await page.edit("local-delivery")
     await page.type(PRICE, "3100")
-    server.otherAdmin({ enabled: false })
+    server.otherAdmin({ enabled: false, postalCodes: ["2000", "2002"] })
     await page.save("local-delivery")
     assert.deepEqual(locals(server).map((patch) => patch.localDeliveryVersion), [server.stamp(1)], "se guarda contra la versión que se editó, una sola vez")
     assert.equal(server.state.local.enabled, false)
@@ -198,7 +199,7 @@ test("409 sin poder releer: el borrador sigue y el reintento vuelve a rechazarse
   try {
     await page.edit("local-delivery")
     await page.type(PRICE, "3100")
-    server.otherAdmin({ enabled: false })
+    server.otherAdmin({ enabled: false, postalCodes: ["2000", "2002"] })
     server.state.failReads = true
     await page.save("local-delivery")
     assert.equal(page.value(PRICE), "3100")

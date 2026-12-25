@@ -1,10 +1,11 @@
 import type { TariffDetailResponse } from "@/lib/correo-argentino/simulator/api-types"
-import { parseUuid } from "@/lib/correo-argentino/simulator/request"
+import { parseConfirmedExclusions, parseUuid } from "@/lib/correo-argentino/simulator/request"
 import {
   argentinaToday,
   authorizeCorreoSimulator,
   badRequest,
   databaseErrorResponse,
+  exclusionGuard,
   loadTariff,
   mapTariffRow,
   NO_STORE,
@@ -50,6 +51,7 @@ export async function PATCH(request: Request, { params }: Context) {
   let expectedRowVersion: number
   let metadata: ReturnType<typeof parseTariffMetadata>
   let document: ReturnType<typeof parseTariffDocument>
+  let confirmedExclusions: string[]
   try {
     id = parseUuid((await params).id, "id")
     const body = await readJsonBody(request)
@@ -61,6 +63,7 @@ export async function PATCH(request: Request, { params }: Context) {
     expectedRowVersion = source.expectedRowVersion as number
     metadata = parseTariffMetadata(source.metadata)
     document = parseTariffDocument(source.document)
+    confirmedExclusions = parseConfirmedExclusions(source.confirmedExclusions)
   } catch (error) {
     return badRequest(error) ?? Response.json({ error: "Solicitud inválida." }, { status: 400, headers: NO_STORE })
   }
@@ -70,7 +73,13 @@ export async function PATCH(request: Request, { params }: Context) {
   try {
     const stored = await loadTariff(auth.admin, id)
     if (!stored) return Response.json({ error: "No se encontró la tarifa." }, { status: 404, headers: NO_STORE })
-    document = { ...document, evidence: stored.document.evidence }
+    // La zonificación documentada se puede quitar, pero no agregar ni alterar desde acá.
+    const coverage = document.coverage && stored.document.coverage
+    delete document.coverage
+    document = { ...document, evidence: stored.document.evidence, ...(coverage ? { coverage } : {}) }
+    // Con otra versión decide la base (409): no hay nada que confirmar sobre un borrador viejo.
+    const lifted = stored.rowVersion === expectedRowVersion ? exclusionGuard(stored.document, document, confirmedExclusions) : null
+    if (lifted) return lifted
   } catch {
     return Response.json({ error: "No se pudo cargar la tarifa." }, { status: 500, headers: NO_STORE })
   }

@@ -2,10 +2,10 @@
 
 import { useEffect, useState } from "react"
 import Link from "next/link"
-import { Minus, Plus, Trash2 } from "lucide-react"
+import { CircleHelp, CircleX, CircleCheck, Minus, Plus, Trash2 } from "lucide-react"
 
 import { AdminTerritorialFields } from "@/app/admin/components/territorial-fields"
-import { AdminButton, AdminInfoBlock, AdminSection, AdminSelect } from "@/app/admin/components/admin-controls"
+import { AdminButton, AdminSection, AdminSelect } from "@/app/admin/components/admin-controls"
 import { adminJson } from "@/app/admin/sections/facturacion-manual/manual-invoice-client"
 import { CarrierBranchList } from "@/components/checkout/carrier-branch-list"
 import { ShippingSelector } from "@/components/checkout/shipping-selector"
@@ -14,26 +14,40 @@ import { normalizePostalCode } from "@/lib/correo-argentino/simulator/zones"
 import type { CatalogProductView } from "@/lib/correo-argentino/simulator/server"
 import { formatWholeARS } from "@/lib/legal/shipping-terms"
 import type { CheckoutShippingOptionKey, CheckoutShippingProvider } from "@/lib/shipping/checkout-shipping-options"
-import { toLocalClock, type LocalDeliverySchedule } from "@/lib/shipping/local-delivery-schedule"
-import type { PreviewRequest, PreviewResponse } from "@/lib/shipping/multicarrier/admin-types"
+import { DEFAULT_LOCAL_SCHEDULE, toLocalClock, type LocalDeliverySchedule } from "@/lib/shipping/local-delivery-schedule"
+import type { DestinationCheck, PreviewMode, PreviewRequest, PreviewResponse } from "@/lib/shipping/multicarrier/admin-types"
 import { CARRIER_ISSUES } from "@/lib/shipping/multicarrier/carrier-issues"
-import type { CarrierRules } from "@/lib/shipping/multicarrier/modalities"
+import { DEFAULT_CARRIER_RULES, type CarrierRules } from "@/lib/shipping/multicarrier/modalities"
+import type { PanelPlace } from "@/lib/shipping/multicarrier/panel-places"
 import { buildShippingOptionGroups, keepShippingSelection, SHIPPING_PROVIDER_NAMES } from "@/lib/shipping/multicarrier/option-cards"
 import { cn } from "@/lib/utils"
 import { ShippingBreakdownDetails } from "../shipping-breakdown-details"
-import type { CarriersTabId } from "./carriers-api"
 import { Field, Input, Switch } from "./carriers-ui"
+import { PackageDetails } from "./package-details"
 
 interface Line { productId: number; variantId: number | null; name: string; quantity: number }
 const PROVIDERS: CheckoutShippingProvider[] = ["beyonix", "correo_argentino", "andreani"]
 const INITIAL_DESTINATION = { province: "SANTA FE", locality: "Rosario", postalCode: "2000" }
 
-export function PreviewTab({ rules, schedule, scheduleError, now, goTo }: { rules: CarrierRules; schedule: LocalDeliverySchedule; scheduleError: string | null; now: string; goTo: (tab: CarriersTabId) => void }) {
+const MODES: ReadonlyArray<[PreviewMode, string, string]> = [
+  ["store", "Tienda actual", "Lo que encontraría un cliente ahora mismo, con lo guardado y activo."],
+  ["experimental", "Simulación experimental", "Suma Correo Argentino, otras fechas y tus cambios sin guardar. No es lo que ve el cliente."],
+]
+
+/** `revision` cambia cuando se guarda algo: la tienda actual se vuelve a consultar. Oculto no consulta. */
+export function SimulatorTab({ rules, schedule, scheduleError, now, revision, shown, request: requested, navigate }: { shown: boolean; rules: CarrierRules; schedule: LocalDeliverySchedule; scheduleError: string | null; now: string; revision: string; /** Pedido desde otra sección; un objeto nuevo lo repite. */ request: PanelPlace; navigate: (place: PanelPlace) => void }) {
+  const [mode, setMode] = useState<PreviewMode>(() => (requested.tool === "experimental" ? "experimental" : "store"))
+  const [handled, setHandled] = useState(requested)
+  if (handled !== requested) {
+    setHandled(requested)
+    if (requested.tool === "experimental") setMode("experimental")
+  }
+  const store = mode === "store"
   const [lines, setLines] = useState<Line[]>([])
   const territorial = useTerritorialSelector(INITIAL_DESTINATION)
   const destination = { provincia: territorial.province, localidad: territorial.locality, cpDestino: normalizePostalCode(territorial.postalCode)?.postalCode ?? "" }
   const [enabled, setEnabled] = useState<Record<CheckoutShippingProvider, boolean>>({ beyonix: true, correo_argentino: true, andreani: true })
-  const [simulatedNow, setSimulatedNow] = useState(() => { const clock = toLocalClock(new Date(now)); return `${clock.date}T${clock.time}` })
+  const [simulatedNow, setSimulatedNow] = useState(() => { const clock = toLocalClock(new Date(now)); return `${clock.date}T${clock.time.slice(0, 5)}` })
   const [accreditedAt, setAccreditedAt] = useState("")
   const [payment, setPayment] = useState<PreviewRequest["payment"]>("mercadopago")
   const [mobile, setMobile] = useState(false)
@@ -46,26 +60,28 @@ export function PreviewTab({ rules, schedule, scheduleError, now, goTo }: { rule
   const [answer, setAnswer] = useState<{ key: string; data: PreviewResponse | null; error: string } | null>(null)
 
   const request: PreviewRequest = {
-    items: lines.map(({ productId, variantId, quantity }) => ({ productId, variantId, quantity })), destination, now: simulatedNow, accreditedAt: accreditedAt || null, payment, rules, schedule,
-    carriers: { ...enabled, correo_argentino: enabled.correo_argentino && rules.correoArgentino.preview },
+    mode,
+    items: lines.map(({ productId, variantId, quantity }) => ({ productId, variantId, quantity })), destination, now: simulatedNow, accreditedAt: accreditedAt || null, payment, carriers: enabled,
+    // La tienda actual no mira borradores: usa lo guardado en el servidor.
+    ...(store ? { rules: DEFAULT_CARRIER_RULES, schedule: DEFAULT_LOCAL_SCHEDULE } : { rules, schedule }),
   }
-  const complete = lines.length > 0 && Boolean(destination.provincia && destination.localidad && /^\d{4}$/.test(destination.cpDestino) && simulatedNow) && !scheduleError
-  const key = complete ? JSON.stringify(request) : ""
+  const complete = lines.length > 0 && Boolean(destination.provincia && destination.localidad && /^\d{4}$/.test(destination.cpDestino) && simulatedNow) && (store || !scheduleError)
+  const key = complete ? `${store ? revision : ""}|${JSON.stringify(request)}` : ""
 
   // Se recalcula solo; cada cambio cancela la consulta anterior.
   useEffect(() => {
-    if (!key) return
+    if (!key || !shown) return
     const controller = new AbortController()
     const timer = window.setTimeout(() => {
-      adminJson<PreviewResponse>("/api/admin/logistics/carriers/preview", { method: "POST", body: key, signal: controller.signal })
+      adminJson<PreviewResponse>("/api/admin/logistics/carriers/preview", { method: "POST", body: key.slice(key.indexOf("|") + 1), signal: controller.signal })
         .then((data) => {
           setAnswer({ key, data, error: "" })
           setSelected((current) => keepShippingSelection(current, data.options))
         })
-        .catch((cause: unknown) => { if (!controller.signal.aborted) setAnswer({ key, data: null, error: cause instanceof Error ? cause.message : "No se pudo armar la vista previa." }) })
+        .catch((cause: unknown) => { if (!controller.signal.aborted) setAnswer({ key, data: null, error: cause instanceof Error ? cause.message : "No se pudo simular el envío." }) })
     }, 450)
     return () => { window.clearTimeout(timer); controller.abort() }
-  }, [key])
+  }, [key, shown])
 
   const current = key && answer?.key === key ? answer : null
   const loading = Boolean(key) && !current
@@ -75,33 +91,41 @@ export function PreviewTab({ rules, schedule, scheduleError, now, goTo }: { rule
 
   return (
     <>
-      <AdminInfoBlock tone="info">Usa productos y precios reales, sin crear pedidos, pagos ni envíos. Incluye los cambios de las otras pestañas aunque no estén guardados.</AdminInfoBlock>
+      <div role="radiogroup" aria-label="Qué simular" className="grid gap-3 md:grid-cols-2">
+        {MODES.map(([value, label, help]) => (
+          <button key={value} type="button" role="radio" aria-checked={mode === value} data-simulator-mode={value} onClick={() => setMode(value)}
+            className={cn("rounded-xl border p-3 text-left transition-colors", mode === value ? "border-sky-300/45 bg-sky-400/14" : "border-white/10 bg-white/4 hover:bg-white/8")}>
+            <span className="block text-sm font-black text-white">{label}</span>
+            <span className="mt-0.5 block text-sm text-white/70">{help}</span>
+          </button>
+        ))}
+      </div>
+      <p className="text-sm text-white/65">Usa productos y precios reales. No crea pedidos, pagos, reservas ni envíos.</p>
       <div className="grid gap-5 xl:grid-cols-[minmax(0,420px)_minmax(0,1fr)]">
         <div className="space-y-5">
           <AdminSection title="Carrito"><Cart lines={lines} onChange={setLines} /></AdminSection>
           <AdminSection title="Destino"><AdminTerritorialFields id="preview" territorial={territorial} /></AdminSection>
-          <AdminSection title="Momento y pago">
+          <AdminSection title={store ? "Pago" : "Momento y pago"}>
             <div className="space-y-4">
-              <Field label="Fecha y hora de la visita"><Input type="datetime-local" value={simulatedNow} onChange={(event) => setSimulatedNow(event.target.value)} /></Field>
+              {store ? null : <Field label="Fecha y hora de la visita"><Input type="datetime-local" value={simulatedNow} onChange={(event) => setSimulatedNow(event.target.value)} /></Field>}
               <div><p className="mb-1 text-xs font-bold text-white/60">Medio de pago</p><AdminSelect title="Medio de pago" value={payment} onChange={(value) => setPayment(value === "transferencia" ? "transferencia" : "mercadopago")}><option value="mercadopago">Mercado Pago</option><option value="transferencia">Transferencia</option></AdminSelect></div>
-              <Field label="Pago acreditado (vacío = pendiente)"><Input type="datetime-local" value={accreditedAt} onChange={(event) => setAccreditedAt(event.target.value)} /></Field>
+              {store ? null : <Field label="Pago acreditado (vacío = pendiente)"><Input type="datetime-local" value={accreditedAt} onChange={(event) => setAccreditedAt(event.target.value)} /></Field>}
             </div>
           </AdminSection>
-          <AdminSection title="Transportistas a comparar"><div className="space-y-2">{PROVIDERS.map((provider) => {
-            const blocked = provider === "correo_argentino" && !rules.correoArgentino.preview
-            return <Switch key={provider} label={SHIPPING_PROVIDER_NAMES[provider]} description={blocked ? "Habilitalo en la pestaña Transportistas." : undefined} disabled={blocked} checked={enabled[provider] && !blocked} onChange={(on) => setEnabled({ ...enabled, [provider]: on })} />
-          })}</div></AdminSection>
+          {store ? null : <AdminSection title="Transportistas a comparar"><div className="space-y-2">{PROVIDERS.map((provider) => (
+            <Switch key={provider} label={SHIPPING_PROVIDER_NAMES[provider]} checked={enabled[provider]} onChange={(on) => setEnabled({ ...enabled, [provider]: on })} />
+          ))}</div></AdminSection>}
         </div>
-        <AdminSection title="Así lo ve el cliente" className="self-start xl:sticky xl:top-6" actions={<div className="flex gap-2"><AdminButton size="sm" variant={mobile ? "ghost" : "primary"} aria-pressed={!mobile} onClick={() => setMobile(false)}>Escritorio</AdminButton><AdminButton size="sm" variant={mobile ? "primary" : "ghost"} aria-pressed={mobile} onClick={() => setMobile(true)}>Celular</AdminButton></div>}>
+        <AdminSection title={store ? "Así lo ve el cliente" : "Así se vería"} className="min-w-0 self-start" data-simulator-result={mode} actions={<div className="flex gap-2"><AdminButton size="sm" variant={mobile ? "ghost" : "primary"} aria-pressed={!mobile} onClick={() => setMobile(false)}>Escritorio</AdminButton><AdminButton size="sm" variant={mobile ? "primary" : "ghost"} aria-pressed={mobile} onClick={() => setMobile(true)}>Celular</AdminButton></div>}>
           <div className={cn("space-y-4", mobile && "shipping-preview-mobile mx-auto max-w-[358px]")} data-checkout-preview={mobile ? "mobile" : "desktop"}>
-            {scheduleError ? <p role="alert" className="text-sm font-bold text-red-300">Corregí el calendario de cadetería: {scheduleError}</p> : !key ? <p className="text-sm text-white/65">Agregá un producto y completá el destino para comparar los envíos.</p> : null}
+            {!store && scheduleError ? <p role="alert" className="text-sm font-bold text-red-300">Corregí el calendario de cadetería: {scheduleError}</p> : !key ? <p className="text-sm text-white/65">Agregá un producto y completá el destino para comparar los envíos.</p> : null}
             {current?.error ? <p role="alert" className="text-sm font-bold text-red-300">{current.error}</p> : null}
             {loading || data ? <ShippingSelector groups={buildShippingOptionGroups(data?.options ?? [])} selectedKey={selected} loading={loading} onSelect={(next) => { if (next !== selected) setBranch(null); setSelected(next) }} /> : null}
             {data && data.options.length === 0 ? <p className="text-sm text-white/65">Ningún transportista ofrece envíos para este destino.</p> : null}
             {branches.length ? <CarrierBranchList branches={branches} selectedId={branch} onSelect={setBranch} /> : null}
-            {data ? <Summary data={data} shipping={option?.finalPrice ?? null} localSelected={option?.provider === "beyonix"} /> : null}
+            {data ? <Summary data={data} shipping={option?.finalPrice ?? null} bonus={option ? data.breakdowns[option.key]?.price.bonusAmount ?? 0 : 0} localSelected={option?.provider === "beyonix"} /> : null}
           </div>
-          {data ? <CarrierResults data={data} goTo={goTo} /> : null}
+          {data ? <><CarrierResults data={data} navigate={navigate} />{data.destination ? <DestinationChecks checks={data.destination} /> : null}<PackageDetails key={key} data={data} /></> : null}
         </AdminSection>
       </div>
     </>
@@ -109,7 +133,7 @@ export function PreviewTab({ rules, schedule, scheduleError, now, goTo }: { rule
 }
 
 /** Resultado por transportista: importe con su desglose, o qué falta y dónde se resuelve. */
-function CarrierResults({ data, goTo }: { data: PreviewResponse; goTo: (tab: CarriersTabId) => void }) {
+function CarrierResults({ data, navigate }: { data: PreviewResponse; navigate: (place: PanelPlace) => void }) {
   return (
     <section className="mt-5 border-t border-white/8 pt-4" aria-label="Detalle para administración">
       <h3 className="mb-3 text-sm font-black text-white">Detalle para administración</h3>
@@ -119,10 +143,10 @@ function CarrierResults({ data, goTo }: { data: PreviewResponse; goTo: (tab: Car
           const breakdowns = data.options.flatMap((option) => (option.provider === carrier.provider && data.breakdowns[option.key] ? [{ key: option.key, breakdown: data.breakdowns[option.key] }] : []))
           return (
             <li key={carrier.provider} className="space-y-2 text-sm" data-preview-carrier={carrier.provider} data-status={carrier.status} data-issue={carrier.issue ?? undefined}>
-              <p className="text-white/70"><strong className="text-white">{SHIPPING_PROVIDER_NAMES[carrier.provider]}{issue ? `: ${issue.title}.` : "."}</strong> {carrier.message}{" "}
+              <p className="text-white/70"><strong className="text-white">{SHIPPING_PROVIDER_NAMES[carrier.provider]}{issue ? `: ${issue.title}.` : "."}</strong> {carrier.message}{carrier.status === "quoted" ? <span className="ml-2 font-bold text-white/85" data-quote-kind>{carrier.provider === "correo_argentino" && data.mode === "experimental" ? "Experimental" : "Comercial"}</span> : null}{" "}
                 {!issue?.action ? null : "href" in issue.action
                   ? <Link href={issue.action.href} className="font-bold text-beyonix-cyan hover:underline">{issue.action.label}</Link>
-                  : <button type="button" className="font-bold text-beyonix-cyan hover:underline" onClick={() => { if (issue.action && "tab" in issue.action) goTo(issue.action.tab) }}>{issue.action.label}</button>}
+                  : <button type="button" className="font-bold text-beyonix-cyan hover:underline" onClick={() => { if (issue.action && "place" in issue.action) navigate(issue.action.place) }}>{issue.action.label}</button>}
               </p>
               {breakdowns.map(({ key, breakdown }) => (
                 <div key={key} className="pl-3">
@@ -138,14 +162,31 @@ function CarrierResults({ data, goTo }: { data: PreviewResponse; goTo: (tab: Car
   )
 }
 
-function Summary({ data, shipping, localSelected }: { data: PreviewResponse; shipping: number | null; localSelected: boolean }) {
-  const rows: Array<[string, string]> = [["Productos", formatWholeARS(data.productsTotal)], ...(data.paymentDiscount > 0 ? [["Descuento por transferencia", `- ${formatWholeARS(data.paymentDiscount)}`] as [string, string]] : []), ["Envío", shipping === null ? "Elegí una opción" : shipping === 0 ? "Gratis" : formatWholeARS(shipping)]]
+const CHECK_ICONS = { yes: [CircleCheck, "text-emerald-300", "Sí"], no: [CircleX, "text-amber-200", "No"], unknown: [CircleHelp, "text-white/65", "Sin confirmar"] } as const
+
+/** Preguntas distintas sobre el destino, para no confundir una zona con una entrega confirmada. */
+function DestinationChecks({ checks }: { checks: DestinationCheck[] }) {
+  return (
+    <section className="mt-5 border-t border-white/8 pt-4" aria-label="Destino con Correo Argentino" data-destination-checks>
+      <h3 className="mb-3 text-sm font-black text-white">Qué se sabe del destino con Correo Argentino</h3>
+      <ul className="grid gap-3 text-sm sm:grid-cols-2">
+        {checks.map((check) => {
+          const [Icon, tone, text] = CHECK_ICONS[check.state]
+          return <li key={check.id} className="flex items-start gap-2" data-destination-check={check.id} data-state={check.state}><Icon className={cn("mt-0.5 size-4 shrink-0", tone)} aria-hidden /><span><strong className="text-white">{check.label}: {check.answer ?? text}.</strong> <span className="text-white/70">{check.detail}</span></span></li>
+        })}
+      </ul>
+    </section>
+  )
+}
+
+function Summary({ data, shipping, bonus, localSelected }: { data: PreviewResponse; shipping: number | null; bonus: number; localSelected: boolean }) {
+  const rows: Array<[string, string]> = [["Productos", formatWholeARS(data.productsTotal)], ...(data.paymentDiscount > 0 ? [["Descuento por transferencia", `- ${formatWholeARS(data.paymentDiscount)}`] as [string, string]] : []), ...(shipping !== null && bonus > 0 ? [["Envío sin bonificar", formatWholeARS(shipping + bonus)], ["Bonificación de envío", `- ${formatWholeARS(bonus)}`]] as Array<[string, string]> : []), ["Envío", shipping === null ? "Elegí una opción" : shipping === 0 ? "Gratis" : formatWholeARS(shipping)]]
   return (
     <div className="space-y-2 text-sm text-white/75" data-preview-summary="">
       <dl className="space-y-1.5">{rows.map(([label, value]) => <div key={label} className="flex justify-between gap-4"><dt>{label}</dt><dd className="font-semibold tabular-nums text-white">{value}</dd></div>)}
         <div className="flex justify-between gap-4 border-t border-white/10 pt-2 text-base font-black text-white"><dt>Total</dt><dd className="tabular-nums">{shipping === null ? "—" : formatWholeARS(data.productsTotal - data.paymentDiscount + shipping)}</dd></div>
       </dl>
-      {localSelected ? <p data-preview-delivery="">{data.delivery ? <>{data.delivery.text}{data.delivery.sameDayPossible ? " Podría entregarse el mismo día, según disponibilidad." : ""}</> : "Pago pendiente: el plazo empieza a contar cuando se acredite."}</p> : null}
+      {localSelected && data.mode === "experimental" ? <p data-preview-delivery="">{data.delivery ? <>{data.delivery.text}{data.delivery.sameDayPossible ? " Podría entregarse el mismo día, según disponibilidad." : ""}</> : "Pago pendiente: el plazo empieza a contar cuando se acredite."}</p> : null}
     </div>
   )
 }

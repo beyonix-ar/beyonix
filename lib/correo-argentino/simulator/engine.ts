@@ -158,7 +158,7 @@ export function quoteCorreoSimulation(tariff: EngineTariff, input: QuoteInput, r
     errors.push({ code: zone.code, message: zone.message })
     return result(zone.code === "DESTINATION_EXCLUDED" ? "unsupported" : "insufficient_configuration")
   }
-  const zoneInfo = { code: zone.zone.code, name: zone.zone.name, ruleId: zone.rule.id, ruleKind: zone.rule.kind, ...zone.trace }
+  const zoneInfo = { code: zone.zone.code, name: zone.zone.name, ruleId: zone.rule.id, ruleKind: zone.rule.kind, ...(zone.sameOrigin ? { sameOrigin: true as const } : {}), ...zone.trace }
   steps.push(`Zona aplicada: ${zone.zone.name} (regla ${zone.rule.id}, ${zone.rule.kind}).`)
 
   const parcelOutcome = buildSimParcel(input.items, input.simulationMode === "manual" ? input.overrides : null, document.packaging, input.service, rulesVersion)

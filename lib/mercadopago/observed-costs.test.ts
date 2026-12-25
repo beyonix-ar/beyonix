@@ -225,8 +225,9 @@ test("UI: Financiación tiene Automático (recomendado) y Manual (emergencia); C
   assert.match(container, /financedPricePolicy \? \{ installmentsFinancing, financedPricePolicy: \{ policy: financedPricePolicy \} \} : \{ installmentsFinancing \}/)
 
   const page = readSource("../../app/admin/sections/modificaciones/admin-modificaciones.tsx")
-  for (const block of ["stock", "shipping", "pricing", "customerCredit"]) {
-    assert.match(page, new RegExp(`saveSection\\("${block}", \\{ \\w+ \\}\\)`))
+  // Los bloques de envíos se guardan en Logística → Transportistas.
+  for (const block of ["stock", "pricing", "customerCredit"]) {
+    assert.match(page, new RegExp(`save\\("${block}", \\{ \\w+ \\}\\)`))
   }
   // Sin controles duplicados: Configuración no edita installmentsFinancing.
   assert.doesNotMatch(page, /installmentsFinancing|MercadoPagoCostsSection/)

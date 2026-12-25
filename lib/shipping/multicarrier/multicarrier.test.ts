@@ -5,13 +5,13 @@ import test from "node:test"
 import { AndreaniError } from "../../andreani/client.ts"
 import { DEFAULT_LOCAL_DELIVERY_SETTINGS, quoteLocalDeliveryForDestination } from "../local-delivery.ts"
 import { DEFAULT_LOCAL_SCHEDULE, type LocalDeliverySchedule } from "../local-delivery-schedule.ts"
-import { commercialFacts } from "../../announcements/announcements-server.ts"
+import { commercialFacts } from "../../announcements/commercial-facts.ts"
 import { quoteAllCarriers, type CentralQuoteDependencies } from "./central-quote.ts"
 import { centralQuoteNotice, parseCentralQuote, type CentralQuoteResponse } from "./central-quote-types.ts"
 import type { loadLogisticsDocument } from "./config-server.ts"
 import { getBlockedStorefrontFlags, getStorefrontFlags } from "./flags.ts"
 import { remainingMs, toPublicLocalPromise } from "./local-promise.ts"
-import { DEFAULT_CARRIER_RULES, describeCarriers, parseCarrierRules, sellableModalities, type CarrierFacts, type CarrierRules } from "./modalities.ts"
+import { DEFAULT_CARRIER_RULES, parseCarrierRules, type CarrierRules } from "./modalities.ts"
 import { buildShippingOptionGroups, etaFromCarrierDays, keepShippingSelection, type ShippingOptionInput } from "./option-cards.ts"
 import { applyLocalSuspension, assertCheckoutModalityEnabled, assertLocalDestinationInCatalog, filterEnabledModalities, getPublicShippingExperience, localDeliveryEstimates } from "./storefront.ts"
 
@@ -195,16 +195,7 @@ test("la elección explícita se conserva; si desaparece queda vacía, nunca otr
   assert.equal(keepShippingSelection("andreani:sucursal", options), null)
 })
 
-// ── Estados del panel ───────────────────────────────────────────────────────
-
-const facts: CarrierFacts = { andreaniEnabled: true, andreaniConfigured: true, localEnabled: true, localHasPostalCodes: true, localSuspended: false, correoCommercial: false, correoTariff: true }
-test("estados: un interruptor encendido no alcanza para 'Activo'", () => {
-  const status = (rules: Partial<CarrierRules>, patch: Partial<CarrierFacts> = {}) => { const states = describeCarriers({ ...DEFAULT_CARRIER_RULES, ...rules }, { ...facts, ...patch }); return [states.andreani.status, states.correo_argentino.status, states.beyonix.status] }
-  assert.deepEqual(status({}), ["active", "disabled", "active"])
-  assert.deepEqual(status({ andreani: { home: false, branch: false }, correoArgentino: { preview: true, home: true, branch: false } }, { localSuspended: true }), ["incomplete", "simulation", "unavailable"])
-  assert.deepEqual(status({ correoArgentino: { preview: true, home: false, branch: true } }, { andreaniConfigured: false, localHasPostalCodes: false }), ["incomplete", "pending", "incomplete"])
-  assert.deepEqual(status({ correoArgentino: { preview: true, home: true, branch: false } }, { andreaniEnabled: false, localEnabled: false, correoTariff: false }), ["disabled", "incomplete", "disabled"])
-  assert.deepEqual(sellableModalities({ ...DEFAULT_CARRIER_RULES, correoArgentino: { preview: true, home: true, branch: true } }, { ...facts, andreaniEnabled: false, localEnabled: false }), [], "Correo en simulación no cuenta como vendible")
+test("reglas de transportistas: un campo desconocido no se acepta", () => {
   assert.throws(() => parseCarrierRules({ ...DEFAULT_CARRIER_RULES, correoArgentino: { preview: true, home: true, branch: false, enabled: true } }), /desconocidos/)
 })
 

@@ -448,7 +448,7 @@ function PackingWorkspace({ view = "simulador", overview, store, readyTariff = n
                   <AdminButton size="sm" icon={<RefreshCw className={`size-3.5 ${loading ? "animate-spin" : ""}`} />} disabled={loading} onClick={() => { setResponse((current) => current && { ...current, key: "" }); setRefreshCount((count) => count + 1) }}>Recalcular automáticamente</AdminButton>
                   <AdminButton size="sm" icon={<RotateCcw className="size-3.5" />} disabled={!edited} onClick={restoreAutomatic}>Restablecer valores automáticos</AdminButton>
                   <AdminButton size="sm" icon={<Printer className="size-3.5" />} disabled={!fresh} onClick={() => void print()}>Imprimir guía</AdminButton>
-                  {tariffId && alternative.packages.length === 1 ? <RegisterQuoteButton overview={overview} disabled={!fresh || !postal} onSaved={onEvidenceSaved} scenario={{ tariffId, service, deliveryMode, postalCode: postal?.postalCode ?? "", provinceCode: province, dims: pack.declared.dims, weightG: pack.declared.weightG }} /> : null}
+                  {tariffId && alternative.packages.length === 1 ? <RegisterQuoteButton overview={overview} disabled={!fresh || !postal} onSaved={onEvidenceSaved} scenario={{ tariffId, service, deliveryMode, postalCode: postal?.postalCode ?? "", provinceCode: province, locality: locality.trim() || null, dims: pack.declared.dims, weightG: pack.declared.weightG }} /> : null}
                 </div>
               </div>
             ) : null}

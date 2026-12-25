@@ -3,7 +3,7 @@ import test from "node:test"
 import { readFileSync } from "node:fs"
 import postcss from "postcss"
 import tailwindcss from "@tailwindcss/postcss"
-import { build } from "esbuild"
+import { build, type Plugin } from "esbuild"
 import { chromium, type Browser, type Page } from "playwright-core"
 
 import {
@@ -38,10 +38,24 @@ const SHIPPING_CARRIERS = buildShippingCarriersOverview({
 // colapsado, Financiación sólo como acceso, jerarquía visual en claro y
 // contraste AA. Stubs sólo de infraestructura (sesión y banners).
 
-const entry = (costs: unknown) => `
+/** "config": la página de Configuración. "shipping": los bloques de envíos que usa Logística → Transportistas. */
+type View = "config" | "shipping"
+const VIEWS: Record<View, string> = {
+  config: `import { AdminModificaciones as View } from "@/app/admin/sections/modificaciones/admin-modificaciones"`,
+  shipping: `import { ShippingBlocks as View } from "@/lib/admin/shipping-blocks.test-support"`,
+}
+const navigationStub: Plugin = {
+  name: "navigation-stub",
+  setup(pluginBuild) {
+    pluginBuild.onResolve({ filter: /^next\/navigation$/ }, () => ({ path: "navigation", namespace: "navigation" }))
+    pluginBuild.onLoad({ filter: /.*/, namespace: "navigation" }, () => ({ loader: "js", contents: "export const useRouter = () => ({ push() {}, replace() {} }); export const usePathname = () => '/'; export const useSearchParams = () => new URLSearchParams()" }))
+  },
+}
+
+const entry = (costs: unknown, view: View) => `
 import { createElement } from "react"
 import { createRoot } from "react-dom/client"
-import { AdminModificaciones } from "@/app/admin/sections/modificaciones/admin-modificaciones"
+${VIEWS[view]}
 window.__patches = []
 const costs = ${JSON.stringify(costs)}
 window.fetch = async (input, init) => {
@@ -55,20 +69,20 @@ window.fetch = async (input, init) => {
   }
   return Response.json({})
 }
-createRoot(document.getElementById("root")).render(createElement(AdminModificaciones))
+createRoot(document.getElementById("root")).render(createElement(View))
 `
 
 let browser: Browser
 let css: string
 const bundles = new Map<string, string>()
 
-async function bundleFor(costs: unknown) {
-  const key = JSON.stringify(costs)
+async function bundleFor(costs: unknown, view: View) {
+  const key = `${view}|${JSON.stringify(costs)}`
   const cached = bundles.get(key)
   if (cached) return cached
   const result = await build({
-    stdin: { contents: entry(costs), resolveDir: process.cwd(), loader: "tsx", sourcefile: "admin-config-entry.tsx" },
-    bundle: true, format: "iife", write: false, jsx: "automatic", plugins: [adminConfigStubs],
+    stdin: { contents: entry(costs, view), resolveDir: process.cwd(), loader: "tsx", sourcefile: "admin-config-entry.tsx" },
+    bundle: true, format: "iife", write: false, jsx: "automatic", plugins: [adminConfigStubs, navigationStub],
     define: { "process.env.NODE_ENV": '"production"' }, logLevel: "error",
   })
   const bundle = result.outputFiles[0].text
@@ -85,8 +99,8 @@ test.after(async () => {
   await browser?.close()
 })
 
-async function open(theme: "dark" | "light", costs: unknown, width = 1280): Promise<Page> {
-  const bundle = await bundleFor(costs)
+async function open(theme: "dark" | "light", costs: unknown, width = 1280, view: View = "config"): Promise<Page> {
+  const bundle = await bundleFor(costs, view)
   const page = await browser.newPage({ viewport: { width, height: 1000 } })
   const errors: string[] = []
   page.on("pageerror", (error) => errors.push(error.message))
@@ -97,9 +111,10 @@ async function open(theme: "dark" | "light", costs: unknown, width = 1280): Prom
   )
   await page.goto("http://admin.test/")
   try {
-    await page.getByText("Financiación Mercado Pago").waitFor({ timeout: 10_000 })
-    await page.getByText("Configuradas").waitFor({ timeout: 10_000 })
-    await page.locator("[data-financing-mode='automatic'], [data-financing-mode='manual']").waitFor({ timeout: 10_000 })
+    if (view === "config") {
+      await page.getByText("Financiación Mercado Pago").waitFor({ timeout: 10_000 })
+      await page.locator("[data-financing-mode='automatic'], [data-financing-mode='manual']").waitFor({ timeout: 10_000 })
+    }
     await page.locator("[data-config-block='stock'] [data-config-edit]:not([disabled])").waitFor({ timeout: 10_000 })
   } catch (error) {
     await page.close()
@@ -108,7 +123,8 @@ async function open(theme: "dark" | "light", costs: unknown, width = 1280): Prom
   return page
 }
 
-const EDITABLE = ["stock", "shipping", "pricing", "customer-credit"] as const
+const EDITABLE = ["stock", "pricing", "customer-credit"] as const
+const SHIPPING_EDITABLE = ["shipping", "shipping-quote", "local-delivery"] as const
 const configBlock = (page: Page, name: string) => page.locator(`[data-config-block='${name}']`)
 const edit = (page: Page, name: string) => configBlock(page, name).locator("[data-config-edit]").click()
 const saveButton = (page: Page, name: string) => configBlock(page, name).locator("[data-config-save]")
@@ -137,19 +153,24 @@ for (const theme of ["light", "dark"] as const) {
         })),
       )
       assert.deepEqual(groups, [
-        { id: "integraciones", label: "Integraciones", blocks: ["andreani", "shipping-carriers"] },
+        { id: "envios", label: "Envíos", blocks: ["shipping-shortcut"] },
         { id: "inventario", label: "Inventario", blocks: ["stock"] },
-        { id: "comercial", label: "Comercial", blocks: ["shipping", "shipping-quote", "local-delivery", "pricing"] },
+        { id: "comercial", label: "Comercial", blocks: ["pricing"] },
         { id: "pagos", label: "Pagos", blocks: ["financing", "customer-credit"] },
         { id: "visuales", label: "Visuales", blocks: ["banners"] },
       ])
-      const [integraciones, inventario, banners] = await Promise.all([
-        page.locator("[data-config-group='integraciones']").boundingBox(),
+      // Ningún control de envíos: sólo el aviso y el acceso al panel.
+      const shortcut = configBlock(page, "shipping-shortcut")
+      await shortcut.getByText("La configuración de envíos ahora se administra desde Logística → Transportistas.", { exact: true }).waitFor()
+      assert.equal(await shortcut.getByRole("link", { name: "Administrar envíos" }).getAttribute("href"), "/admin/logistica/transportistas")
+      assert.equal(await shortcut.locator("input, button, [role=switch]").count(), 0)
+      const [envios, inventario, banners] = await Promise.all([
+        page.locator("[data-config-group='envios']").boundingBox(),
         page.locator("[data-config-group='inventario']").boundingBox(),
         configBlock(page, "banners").boundingBox(),
       ])
-      assert.ok(integraciones && inventario && Math.abs(integraciones.y - inventario.y) < 2 && inventario.x > integraciones.x, "dos columnas")
-      assert.ok(banners && integraciones && banners.width > integraciones.width * 1.8, "Banners ocupa el ancho completo")
+      assert.ok(envios && inventario && Math.abs(envios.y - inventario.y) < 2 && inventario.x > envios.x, "dos columnas")
+      assert.ok(banners && envios && banners.width > envios.width * 1.8, "Banners ocupa el ancho completo")
       await configBlock(page, "banners").getByRole("heading", { name: "Banners", exact: true }).waitFor()
     } finally {
       await page.close()
@@ -169,11 +190,6 @@ for (const theme of ["light", "dark"] as const) {
       assert.equal(await rowValue(page, "stock", "Crítico"), "1 a 3")
       assert.equal(await rowValue(page, "stock", "Bajo"), "4 a 6")
       assert.equal(await rowValue(page, "stock", "Disponible"), "7+")
-      await configBlock(page, "shipping").locator("[data-shipping-summary]").getByText("Desde $ 75.000 de compra, BEYONIX bonifica hasta $ 12.000 del envío.").waitFor()
-      assert.equal(await rowValue(page, "shipping", "Compra mínima"), "$ 75.000")
-      assert.equal(await rowValue(page, "shipping", "Bonificación máxima"), "$ 12.000")
-      assert.equal(await rowValue(page, "shipping", "Bonificación base"), "$ 3.000")
-      assert.equal(await rowValue(page, "shipping", "Estado"), "Activa")
       assert.equal(await rowValue(page, "pricing", "Transferencia"), "10% OFF")
       assert.equal(await rowValue(page, "pricing", "Impuestos nacionales"), "21%")
       assert.equal(await rowValue(page, "pricing", "Ejemplo"), "$ 75.000 → $ 67.500")
@@ -188,9 +204,8 @@ for (const theme of ["light", "dark"] as const) {
     const page = await open(theme, costsOverview("automatic", OBSERVED))
     try {
       for (const [name, max] of [
-        ["andreani", 300],
         ["stock", 200],
-        ["shipping", 300],
+        ["shipping-shortcut", 160],
         ["pricing", 200],
         ["financing", 160],
         ["customer-credit", 160],
@@ -213,7 +228,7 @@ for (const theme of ["light", "dark"] as const) {
       await stock.getByText("Sin cambios").waitFor()
       assert.equal(await saveButton(page, "stock").isDisabled(), true)
       await stock.getByLabel("Crítico").fill("2")
-      await stock.getByText("Cambios sin guardar").waitFor()
+      await stock.getByText("Cambios pendientes").waitFor()
       assert.equal(await rowValue(page, "stock", "Disponible"), "7+")
 
       await cancel(page, "stock")
@@ -228,7 +243,7 @@ for (const theme of ["light", "dark"] as const) {
       assert.equal(await saveButton(page, "stock").isDisabled(), true, "no guarda un rango inválido")
       await stock.getByLabel("Bajo").fill("6")
       await saveButton(page, "stock").click()
-      await stock.getByText(/Guardado\./).waitFor()
+      await stock.getByText(/Guardado correctamente\./).waitFor()
       assert.equal(await mode(page, "stock"), "read", "tras guardar vuelve a lectura")
       assert.deepEqual(await patches(page), [{ stock: { criticalStockThreshold: 2, lowStockThreshold: 6, availableStockThreshold: 7 } }])
     } finally {
@@ -236,9 +251,21 @@ for (const theme of ["light", "dark"] as const) {
     }
   })
 
-  test(`${theme}: Envíos: edición con inputs y estado; costo de referencia secundario; Cancelar no toca otros bloques`, async () => {
-    const page = await open(theme, costsOverview("automatic", OBSERVED))
+  test(`${theme}: Bonificación nacional: edición, ejemplos con los valores editados y Cancelar no toca otros bloques`, async () => {
+    const page = await open(theme, costsOverview("automatic", OBSERVED), 1280, "shipping")
     try {
+      await configBlock(page, "shipping").locator("[data-shipping-summary]").getByText("Desde $ 75.000 de compra, BEYONIX bonifica hasta $ 12.000 del envío.").waitFor()
+      assert.equal(await rowValue(page, "shipping", "Compra mínima"), "$ 75.000")
+      assert.equal(await rowValue(page, "shipping", "Bonificación máxima"), "$ 12.000")
+      assert.equal(await rowValue(page, "shipping", "Bonificación base"), "$ 3.000")
+      assert.equal(await rowValue(page, "shipping", "Estado"), "Activa")
+      // La bonificación base sigue rigiendo debajo del mínimo: no es "sin bonificación".
+      const examples = async () => (await configBlock(page, "shipping").locator("[data-bonus-examples] li").allInnerTexts()).map((text) => text.replace(/\u00a0/g, " ").trim())
+      assert.deepEqual(await examples(), [
+        "Compra de $ 90.000 con envío de $ 9.600: paga $ 0. Gratuito.",
+        "Compra de $ 90.000 con envío de $ 17.000: paga $ 5.000. Parcialmente bonificado.",
+        "Compra de $ 37.000 con envío de $ 9.600: paga $ 5.900. Parcialmente bonificado.",
+      ])
       const reference = page.locator("[data-shipping-reference]")
       assert.equal(await reference.evaluate((element) => (element as HTMLDetailsElement).open), false)
       await reference.locator("summary").click()
@@ -258,6 +285,13 @@ for (const theme of ["light", "dark"] as const) {
       await shipping.getByRole("button", { name: "Estado de la bonificación" }).waitFor()
       await shipping.getByLabel("Monto mínimo para acceder a envío bonificado").fill("$ 100000")
       await shipping.locator("[data-shipping-summary]").getByText("Desde $ 100.000 de compra", { exact: false }).waitFor()
+      await shipping.getByLabel("Tope máximo de bonificación de envío").fill("$ 25000")
+      await shipping.getByLabel("Bonificación base de envío para compras por debajo del mínimo").fill("$ 0")
+      assert.deepEqual(await examples(), [
+        "Compra de $ 120.000 con envío de $ 20.000: paga $ 0. Gratuito.",
+        "Compra de $ 120.000 con envío de $ 30.000: paga $ 5.000. Parcialmente bonificado.",
+        "Compra de $ 50.000 con envío de $ 20.000: paga $ 20.000. Sin bonificación.",
+      ])
 
       await cancel(page, "shipping")
       assert.equal(await rowValue(page, "shipping", "Compra mínima"), "$ 75.000")
@@ -266,7 +300,7 @@ for (const theme of ["light", "dark"] as const) {
       await edit(page, "shipping")
       await shipping.getByLabel("Tope máximo de bonificación de envío").fill("$ 20000")
       await saveButton(page, "shipping").click()
-      await shipping.getByText(/Guardado\./).waitFor()
+      await shipping.getByText(/Guardado correctamente\./).waitFor()
       assert.deepEqual(await patches(page), [
         { shipping: { defaultShippingCost: 9000, freeShippingMinAmount: 75000, shippingBonusMax: 20000, freeShippingMode: "full", logisticsBaseSubsidy: 3000 } },
       ])
@@ -284,32 +318,35 @@ for (const theme of ["light", "dark"] as const) {
       await pricing.getByLabel("Descuento por transferencia").fill("% 20")
       assert.equal(await rowValue(page, "pricing", "Ejemplo"), "$ 75.000 → $ 60.000", "el ejemplo sigue al valor editado")
       await saveButton(page, "pricing").click()
-      await pricing.getByText(/Guardado\./).waitFor()
+      await pricing.getByText(/Guardado correctamente\./).waitFor()
 
       await edit(page, "customer-credit")
       const credit = configBlock(page, "customer-credit")
       assert.equal(await credit.locator("input").count(), 2)
       await credit.getByLabel("Importe mínimo de recarga con Mercado Pago").fill("$ 12000")
       await saveButton(page, "customer-credit").click()
-      await credit.getByText(/Guardado\./).waitFor()
+      await credit.getByText(/Guardado correctamente\./).waitFor()
 
       assert.deepEqual(await patches(page), [
         { pricing: { transferDiscountPercent: 20, nationalTaxesIncidencePercent: 21 } },
         { customerCreditPayments: { mercadoPagoSurchargePercent: 0, mercadoPagoMinimumAmount: 12_000 } },
       ])
-      for (const name of ["stock", "shipping"]) assert.equal(await mode(page, name), "read", name)
+      assert.equal(await mode(page, "stock"), "read")
     } finally {
       await page.close()
     }
   })
 
-  test(`${theme}: Cotización de envíos: recargo con 2 decimales, ejemplo, ayuda y guardado propio`, async () => {
-    const page = await open(theme, costsOverview("manual", null))
+  test(`${theme}: Recargo logístico: 2 decimales, ejemplo, ayuda, a quién se aplica y guardado propio`, async () => {
+    const page = await open(theme, costsOverview("manual", null), 1280, "shipping")
     try {
       const block = configBlock(page, "shipping-quote")
       assert.equal(await mode(page, "shipping-quote"), "read")
       assert.equal(await rowValue(page, "shipping-quote", "Recargo logístico"), "3%")
       assert.equal(await rowValue(page, "shipping-quote", "Ejemplo"), "$ 10.000 → $ 10.300")
+      assert.equal(await rowValue(page, "shipping-quote", "Se aplica a"), "Andreani y Correo Argentino")
+      await block.getByText("Porcentaje adicional para cubrir embalaje, traslados, materiales y otros costos operativos.").first().waitFor()
+      await block.getByText(/Envío BEYONIX no lleva recargo/).waitFor()
       await block.getByRole("button", { name: "Ayuda: Recargo logístico" }).hover()
       await page.getByRole("tooltip").getByText(/Las órdenes ya creadas conservan su porcentaje/).waitFor()
 
@@ -321,7 +358,7 @@ for (const theme of ["light", "dark"] as const) {
       await input.fill("% 5,5")
       assert.equal(await rowValue(page, "shipping-quote", "Ejemplo"), "$ 10.000 → $ 10.550")
       await saveButton(page, "shipping-quote").click()
-      await block.getByText(/Guardado\./).waitFor()
+      await block.getByText(/Guardado correctamente\./).waitFor()
 
       assert.deepEqual(await patches(page), [{ shippingQuote: { logisticsMarkupPercent: 5.5 } }])
       for (const name of ["stock", "shipping", "pricing"]) assert.equal(await mode(page, name), "read", name)
@@ -330,27 +367,22 @@ for (const theme of ["light", "dark"] as const) {
     }
   })
 
-  test(`${theme}: Transportistas: Andreani principal; Correo Argentino no activable mientras no esté conectado`, async () => {
-    const page = await open(theme, costsOverview("manual", null))
+  test(`${theme}: Integración de Correo Argentino: sin controles para venderlo mientras no esté conectado`, async () => {
+    const page = await open(theme, costsOverview("manual", null), 1280, "shipping")
     try {
       const block = configBlock(page, "shipping-carriers")
       assert.equal(await mode(page, "shipping-carriers"), "read")
-      assert.equal(await rowValue(page, "shipping-carriers", "Principal"), "Andreani")
-      assert.equal(await block.locator("[data-carrier='andreani'] [data-carrier-state]").getAttribute("data-carrier-state"), "active")
+      assert.equal(await rowValue(page, "shipping-carriers", "Transportista principal"), "Andreani")
+      await block.getByText(/Vender con Correo Argentino está pendiente/).waitFor()
       assert.equal(await block.locator("[data-carrier='correo_argentino'] [data-carrier-state]").getAttribute("data-carrier-state"), "unavailable")
       await block.locator("[data-carrier-unavailable='correo_argentino']").getByText(/Faltan las credenciales oficiales/).waitFor()
-      assert.equal(await block.locator("[data-carrier='beyonix'] [data-carrier-state]").getAttribute("data-carrier-state"), "active")
       await block.locator("[data-correo-argentino-integration='micorreo']").getByText("TEST · Incompletas").waitFor()
       await block.locator("[data-correo-argentino-integration='paqar']").getByText("TEST · Incompletas").waitFor()
       assert.equal(await block.getByRole("button", { name: "Probar conexión MiCorreo" }).isDisabled(), true, "sin credenciales no se prueba")
       assert.equal(await block.getByRole("button", { name: "Probar conexión PAQ.AR" }).isDisabled(), true, "sin credenciales no se prueba")
       assert.ok((await block.locator("[data-carrier-pending='correo_argentino'] li").count()) > 0, "pendientes visibles")
 
-      await edit(page, "shipping-carriers")
-      assert.equal(await block.getByRole("button", { name: "Estado de Correo Argentino" }).count(), 0, "no se ofrece activarlo")
-      assert.equal(await saveButton(page, "shipping-carriers").isDisabled(), true)
-      await cancel(page, "shipping-carriers")
-      assert.equal(await mode(page, "shipping-carriers"), "read")
+      assert.equal(await block.locator("[data-config-edit], [role=switch]").count(), 0, "no se ofrece activarlo")
       assert.deepEqual(await patches(page), [])
     } finally {
       await page.close()
@@ -358,11 +390,11 @@ for (const theme of ["light", "dark"] as const) {
   })
 
   test(`${theme}: Envío BEYONIX: valores, agregar/quitar CP, validaciones y guardado propio`, async () => {
-    const page = await open(theme, costsOverview("manual", null))
+    const page = await open(theme, costsOverview("manual", null), 1280, "shipping")
     try {
       const block = configBlock(page, "local-delivery")
       assert.equal(await mode(page, "local-delivery"), "read")
-      assert.equal(await rowValue(page, "local-delivery", "Estado"), "Activado")
+      assert.equal(await rowValue(page, "local-delivery", "Provincia y localidad"), "Santa Fe · Rosario")
       assert.equal(await rowValue(page, "local-delivery", "Costo al cliente"), "$ 2.500")
       assert.equal(await rowValue(page, "local-delivery", "Costo interno"), "$ 2.500")
       assert.equal(await rowValue(page, "local-delivery", "Gratis desde"), "$ 50.000")
@@ -404,7 +436,7 @@ for (const theme of ["light", "dark"] as const) {
       assert.equal(await saveButton(page, "local-delivery").isDisabled(), true)
       await reservationDays.fill("5")
       await saveButton(page, "local-delivery").click()
-      await block.getByText(/Guardado\./).waitFor()
+      await block.getByText(/Guardado correctamente\./).waitFor()
 
       assert.deepEqual(await patches(page), [{
         localDelivery: { enabled: true, customerPrice: 0, internalDeliveryCost: 2800, freeThreshold: 50000, postalCodes: ["2132"], returnReservationDays: 5 },
@@ -430,28 +462,6 @@ for (const theme of ["light", "dark"] as const) {
     }
   })
 
-  test(`${theme}: Andreani resumido con acciones; el detalle técnico colapsado`, async () => {
-    const page = await open(theme, costsOverview("automatic", OBSERVED))
-    try {
-      // QA sólo para la prueba de conexión; cotización y creación muestran su ambiente real.
-      assert.equal(await rowValue(page, "andreani", "Prueba de conexión"), "QA · Credenciales configuradas")
-      assert.equal(await rowValue(page, "andreani", "Cotización"), "PROD")
-      assert.equal(await page.locator("[data-config-block='andreani']").getByText("Ambiente", { exact: true }).count(), 0)
-      assert.equal(await rowValue(page, "andreani", "Venta"), "Activa")
-      assert.equal(await rowValue(page, "andreani", "Creación de envíos"), "PROD · Bloqueada")
-      const actions = page.locator("[data-andreani-actions]")
-      await actions.getByRole("button", { name: "Probar conexión QA" }).waitFor()
-      await actions.getByRole("button", { name: "Desactivar venta" }).waitFor()
-      const detail = page.locator("[data-andreani-detail]")
-      assert.equal(await detail.evaluate((element) => (element as HTMLDetailsElement).open), false)
-      assert.equal(await page.getByText("Creación de envíos: Creación en PROD sin autorizar.").isVisible(), false)
-      await detail.locator("summary").click()
-      await page.getByText("Creación de envíos: Creación en PROD sin autorizar.").waitFor()
-    } finally {
-      await page.close()
-    }
-  })
-
   test(`${theme}: jerarquía visual: tarjetas distintas del fondo; inputs de edición legibles con borde`, async () => {
     const page = await open(theme, costsOverview("automatic", OBSERVED))
     try {
@@ -471,7 +481,7 @@ for (const theme of ["light", "dark"] as const) {
       for (const color of [cluster, card, rows]) assert.doesNotMatch(color, /rgba\(.*, 0(\.\d+)?\)$/, `superficie sólida: ${color}`)
       assert.equal(await background(page, "[data-config-block='banners']"), card, "Banners usa la misma superficie de tarjeta")
       if (theme === "light") {
-        for (const name of ["andreani", "stock", "shipping", "pricing", "financing", "customer-credit"]) {
+        for (const name of ["shipping-shortcut", "stock", "pricing", "financing", "customer-credit"]) {
           assert.equal(await background(page, `[data-config-block='${name}']`), "rgb(255, 255, 255)", name)
         }
         assert.equal(await background(page, "[data-config-block='banners']"), "rgb(255, 255, 255)", "Banners combina con el resto")
@@ -516,10 +526,8 @@ for (const theme of ["light", "dark"] as const) {
     try {
       await settled(page)
       const read = (await page.evaluate(CONTRAST_AUDIT)) as { audited: number; failures: string[] }
-      assert.ok(read.audited > 40, `se auditaron ${read.audited} textos`)
+      assert.ok(read.audited > 30, `se auditaron ${read.audited} textos`)
       assert.deepEqual(read.failures, [], "lectura")
-      await page.locator("[data-andreani-detail] summary").click()
-      await page.locator("[data-shipping-reference] summary").click()
       for (const name of EDITABLE) await edit(page, name)
       await configBlock(page, "pricing").getByLabel("Descuento por transferencia").fill("% 15")
       await configBlock(page, "stock").getByLabel("Bajo").fill("1")
@@ -536,21 +544,34 @@ for (const theme of ["light", "dark"] as const) {
     try {
       const overflow = () => page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
       assert.ok((await overflow()) <= 0, `desborde en lectura: ${await overflow()}px`)
-      const [integraciones, inventario] = await Promise.all([
-        page.locator("[data-config-group='integraciones']").boundingBox(),
+      const [envios, inventario] = await Promise.all([
+        page.locator("[data-config-group='envios']").boundingBox(),
         page.locator("[data-config-group='inventario']").boundingBox(),
       ])
-      assert.ok(integraciones && inventario && inventario.y >= integraciones.y + integraciones.height, "grupos apilados")
-      const editButton = await configBlock(page, "shipping").locator("[data-config-edit]").boundingBox()
+      assert.ok(envios && inventario && inventario.y >= envios.y + envios.height, "grupos apilados")
+      const editButton = await configBlock(page, "pricing").locator("[data-config-edit]").boundingBox()
       assert.ok(editButton && editButton.x + editButton.width <= 390, "Editar visible")
 
       for (const name of EDITABLE) await edit(page, name)
       assert.ok((await overflow()) <= 0, `desborde en edición: ${await overflow()}px`)
       const [input, rowBox] = await Promise.all([
-        configBlock(page, "shipping").getByLabel("Monto mínimo para acceder a envío bonificado").boundingBox(),
-        row(page, "shipping", "Compra mínima").boundingBox(),
+        configBlock(page, "pricing").getByLabel("Descuento por transferencia").boundingBox(),
+        row(page, "pricing", "Transferencia").boundingBox(),
       ])
       assert.ok(input && rowBox && input.width >= rowBox.width - 2, "input a ancho completo en mobile")
+    } finally {
+      await page.close()
+    }
+  })
+
+  test(`${theme}: bloques de envíos: contraste en edición y sin desborde en mobile`, async () => {
+    const page = await open(theme, costsOverview("automatic", OBSERVED), 390, "shipping")
+    try {
+      for (const name of SHIPPING_EDITABLE) await edit(page, name)
+      await page.locator("[data-shipping-reference] summary").click()
+      await settled(page)
+      assert.deepEqual(((await page.evaluate(CONTRAST_AUDIT)) as { failures: string[] }).failures, [])
+      assert.ok((await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)) <= 0)
     } finally {
       await page.close()
     }

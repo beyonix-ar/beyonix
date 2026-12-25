@@ -323,7 +323,7 @@ test("claro y oscuro, celular y tablet: contraste AA, sin desborde y cursores co
 
 test("cursor pointer en todas las pestañas existentes del módulo", async () => {
   const { page, close } = await open()
-  for (const name of ["Resumen", "Tarifas", "Simulador", "Zonas geográficas", "Embalaje y parámetros", "Motor de armado", "Calibración e historial", "Evidencias", "Integración"]) {
+  for (const name of ["Resumen", "Tarifas", "Simulador", "Cobertura y zonas", "Embalaje y parámetros", "Motor de armado", "Calibración e historial", "Evidencias", "Integración"]) {
     if (["Resumen", "Tarifas", "Simulador"].includes(name)) await page.getByRole("tab", { name, exact: true }).click()
     else await openAdvanced(page, name)
     await page.waitForTimeout(80)

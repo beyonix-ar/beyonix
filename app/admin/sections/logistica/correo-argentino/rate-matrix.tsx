@@ -81,7 +81,7 @@ export function RateMatrix({ editor }: { editor: TariffEditor }) {
     const max = parseInteger(newMax)
     if (min == null || max == null || min >= max) { setRangeError("Ingresá un rango válido en gramos (mínimo menor que máximo)."); return }
     if (ranges.some((range) => range.min === min && range.max === max)) { setRangeError("Ese rango ya existe."); return }
-    if (zones.length === 0) { setRangeError("Primero creá zonas en Configuración avanzada → Zonas geográficas."); return }
+    if (zones.length === 0) { setRangeError("Primero creá zonas en Configuración avanzada → Cobertura y zonas."); return }
     setRangeError("")
     setPendingRanges((current) => [...current, { service, mode, min, max }])
     setNewMin("")
@@ -114,7 +114,7 @@ export function RateMatrix({ editor }: { editor: TariffEditor }) {
       </div>
 
       {zones.length === 0 ? (
-        <p className="text-sm text-white/60">No hay zonas: creá al menos una en <strong className="text-white">Configuración avanzada → Zonas geográficas</strong> para cargar importes.</p>
+        <p className="text-sm text-white/60">No hay zonas: creá al menos una en <strong className="text-white">Configuración avanzada → Cobertura y zonas</strong> para cargar importes.</p>
       ) : (
         <div className="relative overflow-x-auto rounded-xl border border-white/8">
           <table className="w-full min-w-[560px] border-collapse text-left text-sm">

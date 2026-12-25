@@ -373,7 +373,7 @@ export function AdminClient({ children }: { children: ReactNode }) {
       {
         key: "modificaciones",
     label: "Configuración",
-        description: "Envío, banners y ajustes globales",
+        description: "Precios, banners y ajustes globales",
         icon: <Settings2 className="size-4" />,
       },
       {

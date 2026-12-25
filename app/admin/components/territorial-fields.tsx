@@ -32,10 +32,10 @@ export function AdminTerritorialFields({ id, territorial }: { id: string; territ
         {territorial.manualLocalityMode
           ? <input id={`${id}-locality`} maxLength={120} value={territorial.locality} onChange={(event) => territorial.setLocality(event.target.value)} className={`${adminControlClassName} h-10 px-3`} />
           : <GeographicSelect id={`${id}-locality`} ariaLabel="Localidad" placeholder="Seleccioná una localidad" searchable loading={territorial.localitiesLoading} loadingLabel="Cargando localidades…" disabled={!territorial.province} value={territorial.locality} options={territorial.localityOptions} errorMessage={territorial.localityLoadError} onChange={territorial.handleLocalityChange} />}
-        {territorial.localityLoadError || territorial.manualLocalityMode ? (
+        {territorial.province ? (
           <p className="mt-1 text-xs text-white/75">
             {territorial.localityLoadError}{" "}
-            <button type="button" className="cursor-pointer font-bold text-beyonix-cyan hover:text-white" onClick={territorial.manualLocalityMode ? territorial.disableManualLocality : territorial.enableManualLocality}>{territorial.manualLocalityMode ? "Elegir de la lista" : "Escribirla a mano"}</button>
+            <button type="button" className="cursor-pointer font-bold text-beyonix-cyan hover:text-white" onClick={territorial.manualLocalityMode ? territorial.disableManualLocality : territorial.enableManualLocality}>{territorial.manualLocalityMode ? "Elegir de la lista" : territorial.localityLoadError ? "Escribirla a mano" : "¿No está en la lista? Escribila a mano"}</button>
           </p>
         ) : null}
         <PostalCodeMessages tone="admin" state={territorial.postalAssist} current={{ province: territorial.province, locality: territorial.locality }} onChoose={territorial.choosePostalDestination} loadError={territorial.postalCodeLoadError} onRetry={territorial.retryPostalCodes} noCodes={territorial.noPostalCodes} />

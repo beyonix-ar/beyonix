@@ -122,7 +122,7 @@ test("cambios pendientes: pestañas, teclado, versión, navegación, guardado fa
     await type(inputByLabel("Nombre"), "Tarifa A — Ñandú")
     assert.match(document.body.textContent ?? "", /cambios sin guardar/)
     await click(tab("Configuración avanzada"))
-    assert.equal(selectedSection(), "Zonas geográficas")
+    assert.equal(selectedSection(), "Cobertura y zonas")
     assert.equal(dialog(), null, "Zonas edita el mismo borrador: no se pierde nada")
     await click(byText<HTMLButtonElement>("button", "Agregar zona")!)
     await click(advanced("Embalaje y parámetros"))
@@ -206,24 +206,23 @@ test("cambios pendientes: pestañas, teclado, versión, navegación, guardado fa
     assert.equal(dialog(), null, "formulario sin cambios: sin advertencia")
     await click(tab("Configuración avanzada"))
     assert.equal(selectedSection(), "Integración", "vuelve a la última subsección")
-    await click(byText<HTMLButtonElement>("[role=radio]", /^Simulación/)!)
+    assert.equal(document.querySelector("[role=radio]"), null, "la simulación se activa sólo desde el Resumen")
+    assert.match(document.querySelector("[data-simulator-mode]")!.textContent ?? "", /desactivada/)
     await click(tab("Resumen"))
+    await click(byText<HTMLButtonElement>("button", "Activar simulador")!)
     assert.ok(dialog())
-    assert.match(dialog()!.textContent ?? "", /Configuración del simulador/)
-    assert.doesNotMatch(dialog()!.textContent ?? "", /Borrador de tarifa/)
-    await click(dialogButton("Guardar y continuar"))
+    assert.match(dialog()!.textContent ?? "", /Correo Argentino sigue sin venderse/)
+    await click(dialogButton("Activar"))
     await settle(80)
     assert.equal(selectedTab(), "Resumen")
     assert.equal(settingsPuts.length, 1)
     assert.equal((settingsPuts[0] as { mode: string }).mode, "simulation")
 
-    // Los modos bloqueados siguen sin poder elegirse.
+    // Un modo comercial no aparece por ningún lado.
     await click(tab("Configuración avanzada"))
     assert.equal(selectedSection(), "Integración", "vuelve a la última subsección")
-    for (const locked of [/^Manual/, /^API/]) {
-      const radio = byText<HTMLButtonElement>("[role=radio]", locked)!
-      assert.equal(radio.disabled, true)
-    }
+    assert.match(document.querySelector("[data-simulator-mode]")!.textContent ?? "", /activa/)
+    assert.equal(document.querySelector("[role=radio]"), null)
 
   } finally {
     await act(async () => { root.unmount() })

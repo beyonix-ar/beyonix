@@ -37,12 +37,25 @@ export interface ShippingBreakdown {
   /** Respaldo del importe en cotizaciones reales (sólo Correo Argentino). */
   evidence: { level: string; message: string } | null
   zone: string | null
+  /** Por qué ese destino está en esa zona (sólo tarifario propio de Correo Argentino). */
+  zoneSource?: { source: string; label: string; detail: string } | null
   weightRange: { minWeightG: number; maxWeightG: number } | null
   /** AAAA-MM-DD desde la que vale el importe usado. */
   referenceDate: string | null
   /** Compra desde la que es gratis (Envío BEYONIX). */
   freeThreshold: number | null
   warnings: string[]
+}
+
+/**
+ * Qué queda del envío para BEYONIX según la tarifa estimada. null si no hay un
+ * transportista al que pagarle. No es ganancia: faltan embalaje, comisiones,
+ * impuestos y la diferencia con el costo que Correo termine cobrando.
+ */
+export function shippingResult({ baseAmount, markupPercent, finalAmount }: PriceBreakdown): { carrierCost: number; absorbed: number; difference: number } | null {
+  if (markupPercent === null) return null
+  const difference = fromCents(toCents(finalAmount) - toCents(baseAmount))
+  return { carrierCost: baseAmount, absorbed: Math.max(0, -difference), difference }
 }
 
 /** Lo que fija el precio al cliente además de la tarifa. */

@@ -1,11 +1,14 @@
 import "server-only"
 
-import type { ActivateAutoTariffResponse, AutoTariffResponse, AutoTariffPreview, EvidenceResponse, TariffDetailResponse } from "./api-types"
+import type { ActivateAutoTariffResponse, ActivationResult, AutoTariffResponse, AutoTariffPreview, EvidenceResponse, TariffDetailResponse } from "./api-types"
 import { BASELINE_ID, buildBaselineTariff, missingValidations, sameTariffContent, withoutOutdatedNote } from "./baseline"
-import { applySuggestions, compareCase, evidenceCases, findRepeatedCase, reproduceCases, sameObservation, validationMetrics, type ObservedQuote } from "./evidence"
-import { argentinaToday, databaseErrorResponse, loadSettings, loadTariff, loadTariffs, mapTariffRow, NO_STORE, type SupabaseAdmin, type TariffDbRow } from "./server"
-import type { EvidenceCase, TariffDocument, TariffMetadata, TariffVersionRow } from "./types"
+import { applySuggestions, compareCase, evidenceCases, findRepeatedCase, quotePackage, reproduceCases, sameObservation, validationMetrics, type ObservedQuote } from "./evidence"
+import { preserveExclusions } from "./exclusions"
+import { argentinaToday, databaseErrorResponse, exclusionGuard, loadProtectedTariff, loadSettings, loadTariff, loadTariffs, mapTariffRow, NO_STORE, type SupabaseAdmin, type TariffDbRow } from "./server"
+import type { EvidenceCase, RecordedCost, TariffDocument, TariffMetadata, TariffVersionRow } from "./types"
 import { analyzeTariffDocument, hasBlockingIssues, TARIFF_LIMITS } from "./validation"
+import { buildShippingPriceBreakdown, markupPercentToBasisPoints } from "@/lib/shipping/shipping-pricing"
+import { getShippingQuoteSettings } from "@/lib/shipping/shipping-quote-settings"
 
 /**
  * Tarifario automático y cotizaciones registradas. Usa las mismas RPC con
@@ -13,23 +16,23 @@ import { analyzeTariffDocument, hasBlockingIssues, TARIFF_LIMITS } from "./valid
  * borradores, nunca en una versión publicada, y nunca publica.
  */
 
-type Outcome<T> = { ok: true; body: T } | { ok: false; response: Response }
-const failure = (status: number, error: string): { ok: false; response: Response } => ({ ok: false, response: Response.json({ error }, { status, headers: NO_STORE }) })
+export type Outcome<T> = { ok: true; body: T } | { ok: false; response: Response }
+export const failure = (status: number, error: string): { ok: false; response: Response } => ({ ok: false, response: Response.json({ error }, { status, headers: NO_STORE }) })
 
-const detailOf = (tariff: TariffVersionRow): TariffDetailResponse => ({ tariff, issues: analyzeTariffDocument(tariff.document, tariff, argentinaToday()) })
-const metadataOf = ({ name, validFrom, validUntil, source, verifiedOn, notes }: TariffVersionRow): TariffMetadata => ({ name, validFrom, validUntil, source, verifiedOn, notes })
+export const detailOf = (tariff: TariffVersionRow): TariffDetailResponse => ({ tariff, issues: analyzeTariffDocument(tariff.document, tariff, argentinaToday()) })
+export const metadataOf = ({ name, validFrom, validUntil, source, verifiedOn, notes }: TariffVersionRow): TariffMetadata => ({ name, validFrom, validUntil, source, verifiedOn, notes })
 
 type DbError = { message?: string; code?: string; details?: string | null }
 type Written = { ok: true; tariff: TariffVersionRow } | { ok: false; error: DbError }
 
-async function createDraft(admin: SupabaseAdmin, actorId: string, source: TariffVersionRow | null, metadata: TariffMetadata, document: TariffDocument | null, key: string): Promise<Written> {
+export async function createDraft(admin: SupabaseAdmin, actorId: string, source: TariffVersionRow | null, metadata: TariffMetadata, document: TariffDocument | null, key: string): Promise<Written> {
   const { data, error } = await admin.rpc("correo_sim_create_tariff_version", {
     p_actor_id: actorId, p_kind: source ? "new_version" : "new", p_source_id: source?.id ?? null, p_metadata: metadata, p_document: document, p_idempotency_key: key,
   })
   return error ? { ok: false, error } : { ok: true, tariff: mapTariffRow(data as TariffDbRow) }
 }
 
-async function updateDraft(admin: SupabaseAdmin, actorId: string, draft: TariffVersionRow, metadata: TariffMetadata, document: TariffDocument): Promise<Written> {
+export async function updateDraft(admin: SupabaseAdmin, actorId: string, draft: TariffVersionRow, metadata: TariffMetadata, document: TariffDocument): Promise<Written> {
   const { data, error } = await admin.rpc("correo_sim_update_tariff_draft", {
     p_actor_id: actorId, p_id: draft.id, p_expected_row_version: draft.rowVersion, p_metadata: metadata, p_document: document,
   })
@@ -37,10 +40,10 @@ async function updateDraft(admin: SupabaseAdmin, actorId: string, draft: TariffV
 }
 
 /** Otra solicitud escribió primero: se relee y se decide de nuevo. Ningún otro error se reintenta. */
-const STALE = /CORREO_SIM_VERSION_CONFLICT|CORREO_SIM_TARIFF_NOT_DRAFT|CORREO_SIM_TARIFF_IMMUTABLE|IDEMPOTENCY_PAYLOAD_MISMATCH/
-const MAX_ATTEMPTS = 6
+export const STALE = /CORREO_SIM_VERSION_CONFLICT|CORREO_SIM_TARIFF_NOT_DRAFT|CORREO_SIM_TARIFF_IMMUTABLE|IDEMPOTENCY_PAYLOAD_MISMATCH/
+export const MAX_ATTEMPTS = 6
 
-const newestFirst = (tariffs: readonly TariffVersionRow[]) => [...tariffs].sort((a, b) => b.versionNumber - a.versionNumber)
+export const newestFirst = (tariffs: readonly TariffVersionRow[]) => [...tariffs].sort((a, b) => b.versionNumber - a.versionNumber)
 
 // ---------------------------------------------------------------------------
 // Tarifario automático
@@ -48,10 +51,16 @@ const newestFirst = (tariffs: readonly TariffVersionRow[]) => [...tariffs].sort(
 
 /** Marca de un borrador creado como copia que todavía no recibió el contenido generado: un reintento lo completa. */
 const IN_PROGRESS = "Generación automática en curso."
+/** Lo mismo para una ampliación nacional (coverage-server.ts). */
+export const NATIONAL_IN_PROGRESS = "Ampliación de cobertura en curso."
 
-/** Última versión del tarifario generado. Si hay más de una familia (duplicados), la de la versión original. */
+/**
+ * Última versión del tarifario generado. Si hay más de una familia (duplicados),
+ * la de la versión original. Las versiones con cobertura nacional derivan de él,
+ * pero no son él: ni se comparan ni se activan como si lo fueran.
+ */
 async function findGenerated(admin: SupabaseAdmin): Promise<TariffVersionRow | null> {
-  const generated = (await loadTariffs(admin)).filter((tariff) => tariff.document.evidence?.baseline === BASELINE_ID)
+  const generated = (await loadTariffs(admin)).filter((tariff) => tariff.document.evidence?.baseline === BASELINE_ID && !tariff.document.coverage && tariff.notes !== NATIONAL_IN_PROGRESS)
   const [first] = [...generated].sort((a, b) => a.createdAt.localeCompare(b.createdAt))
   return first ? newestFirst(generated.filter((tariff) => tariff.familyId === first.familyId))[0] : null
 }
@@ -61,11 +70,12 @@ const existingView = (tariff: TariffVersionRow, document: TariffDocument): AutoT
   missingValidations: missingValidations(evidenceCases(tariff.document)).length,
 })
 
-const shortView = ({ id, name, versionNumber }: TariffVersionRow) => ({ id, name, versionNumber })
+export const shortView = ({ id, name, versionNumber }: TariffVersionRow) => ({ id, name, versionNumber })
 
 export async function previewAutoTariff(admin: SupabaseAdmin): Promise<AutoTariffPreview> {
-  const { metadata, document } = buildBaselineTariff()
+  const { metadata, document: baseline } = buildBaselineTariff()
   const [existing, settings] = await Promise.all([findGenerated(admin), loadSettings(admin)])
+  const document = existing ? preserveExclusions(existing.document, baseline) : baseline
   const rows = reproduceCases(document)
   const validation = validationMetrics(document)
   const current = existing && existingView(existing, document)
@@ -90,8 +100,10 @@ export async function previewAutoTariff(admin: SupabaseAdmin): Promise<AutoTarif
  * sin tocar zonas, importes ni parámetros (en un borrador, si ya no se edita).
  */
 export async function generateAutoTariff(admin: SupabaseAdmin, actorId: string, newVersion: boolean): Promise<Outcome<AutoTariffResponse>> {
-  const { metadata, document } = buildBaselineTariff()
+  const { metadata, document: baseline } = buildBaselineTariff()
   const latest = await findGenerated(admin)
+  // Volver a los valores iniciales no vuelve a habilitar lo que la administración excluyó.
+  const document = latest ? preserveExclusions(latest.document, baseline) : baseline
   if (latest && (existingView(latest, document)!.unchanged || !newVersion)) {
     if (latest.notes === IN_PROGRESS) return { ok: true, body: { ...detailOf(latest), created: false, validationsAdded: 0 } }
     const result = await appendCases(admin, actorId, latest.id, (row) => ({ ok: true, body: missingValidations(evidenceCases(row.document)) }))
@@ -134,15 +146,23 @@ const uncertainResult = (): { ok: false; response: Response } => ({ ok: false, r
  * simulador administrativo. Repetirlo no duplica. Si falla, la configuración
  * anterior sigue vigente y el borrador queda guardado para el reintento.
  */
-export async function activateAutoTariff(admin: SupabaseAdmin, actorId: string, expectedSettingsRowVersion: number): Promise<Outcome<ActivateAutoTariffResponse>> {
+export function activateAutoTariff(admin: SupabaseAdmin, actorId: string, expectedSettingsRowVersion: number, confirmedExclusions: readonly string[] = []): Promise<Outcome<ActivateAutoTariffResponse>> {
+  return prepareAndActivate(admin, actorId, expectedSettingsRowVersion, () => generateAutoTariff(admin, actorId, true), confirmedExclusions)
+}
+
+/** Prepara una versión con `prepare` (idempotente) y la activa. Mismo cuidado con reintentos, concurrencia y respuestas perdidas para todo lo que se activa en un paso. */
+export async function prepareAndActivate<T extends TariffDetailResponse>(admin: SupabaseAdmin, actorId: string, expectedSettingsRowVersion: number, prepare: () => Promise<Outcome<T>>, confirmedExclusions: readonly string[] = []): Promise<Outcome<T & ActivationResult>> {
   const before = await loadSettings(admin)
-  let last: Outcome<AutoTariffResponse> | null = null
+  // Una versión que todavía no existe: la comparación de abajo sería contra otra configuración.
+  if (before.rowVersion < expectedSettingsRowVersion) return failure(409, "La configuración del simulador no coincide con la que se mostró. Revisala y confirmá de nuevo.")
+  const replacing = await loadProtectedTariff(admin, before)
+  let last: Outcome<T> | null = null
   // La base no respondió a una activación: la operación es idempotente, así que
   // se repite una vez para conocer el resultado. Hasta saberlo no se dice que falló.
   let uncertain = false
   for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
     try {
-      last = await generateAutoTariff(admin, actorId, true)
+      last = await prepare()
     } catch (error) {
       if (uncertain) return uncertainResult()
       throw error
@@ -153,10 +173,12 @@ export async function activateAutoTariff(admin: SupabaseAdmin, actorId: string, 
       return uncertain ? uncertainResult() : last
     }
     const { tariff, issues } = last.body
-    if (tariff.notes === IN_PROGRESS) continue
+    if (tariff.notes === IN_PROGRESS || tariff.notes === NATIONAL_IN_PROGRESS) continue
     const draft = shortView(tariff)
     const keep = (status: number, error: string): Outcome<never> => uncertain ? uncertainResult() : ({ ok: false, response: Response.json({ error: `${error} El simulador sigue como estaba y el tarifario generado quedó guardado.`, draft }, { status, headers: NO_STORE }) })
     if (hasBlockingIssues(issues)) return keep(422, "El tarifario tiene errores y no puede activarse.")
+    const lifted = replacing && replacing.id !== tariff.id ? exclusionGuard(replacing.document, tariff.document, confirmedExclusions) : null
+    if (lifted) return uncertain ? uncertainResult() : { ok: false, response: lifted }
 
     const { data, error } = await admin.rpc("correo_sim_activate_tariff", {
       p_actor_id: actorId, p_tariff_id: tariff.id, p_expected_tariff_row_version: tariff.rowVersion, p_expected_settings_row_version: expectedSettingsRowVersion,
@@ -203,7 +225,9 @@ export async function activateAutoTariff(admin: SupabaseAdmin, actorId: string, 
 /** La versión sobre la que se trabaja: la elegida si es borrador; si no, la última de su familia. */
 async function workingVersion(admin: SupabaseAdmin, tariff: TariffVersionRow): Promise<TariffVersionRow> {
   if (tariff.status === "draft") return tariff
-  return newestFirst((await loadTariffs(admin)).filter((item) => item.familyId === tariff.familyId))[0] ?? tariff
+  // La versión nacional y la de los destinos cotizados son líneas distintas de la misma familia: ninguna sigue en la otra.
+  const sameLine = (item: TariffVersionRow) => item.familyId === tariff.familyId && Boolean(item.document.coverage) === Boolean(tariff.document.coverage) && item.notes !== NATIONAL_IN_PROGRESS
+  return newestFirst((await loadTariffs(admin)).filter(sameLine))[0] ?? tariff
 }
 
 /** Una versión publicada o archivada no se toca: se sigue en una copia en borrador. */
@@ -243,16 +267,36 @@ async function appendCases(admin: SupabaseAdmin, actorId: string, tariffId: stri
   return { ok: false, response: databaseErrorResponse(conflict, "evidence_append") }
 }
 
+/** Recargo logístico vigente; null si no se pudo leer (se registra igual, sin importe comercial). */
+async function currentMarkup(admin: SupabaseAdmin): Promise<number | null> {
+  try {
+    return markupPercentToBasisPoints((await getShippingQuoteSettings(admin)).logisticsMarkupPercent)
+  } catch (error) {
+    console.warn("CORREO_SIM_MARKUP_UNAVAILABLE", { message: error instanceof Error ? error.message : "unknown" })
+    return null
+  }
+}
+
+/** Zona, pesos y precio comercial con los que se habría cotizado ese envío ahora. El navegador sólo informa pedido, cobro y bonificación. */
+function recordedCost(document: TariffDocument, observed: ObservedQuote, estimatedCents: number | null, markupBp: number | null): RecordedCost {
+  const { zone, parcel } = quotePackage(document, observed)
+  return {
+    zoneCode: zone?.code ?? null, volumetricWeightG: parcel?.volumetricWeightG ?? null, billableWeightG: parcel?.billableWeightG ?? null,
+    markupBp, commercialCents: estimatedCents === null || markupBp === null ? null : buildShippingPriceBreakdown(estimatedCents / 100, markupBp).logisticsCents,
+    orderRef: observed.cost?.orderRef ?? null, chargedCents: observed.cost?.chargedCents ?? null, bonusCents: observed.cost?.bonusCents ?? null,
+  }
+}
+
 /**
  * Compara y, con `save`, registra la cotización como validación. No cambia
  * zonas ni importes. Repetir el mismo envío no agrega nada; el mismo
  * identificador con otros datos es un conflicto, no un éxito.
  */
 export async function recordEvidence(admin: SupabaseAdmin, actor: { id: string; email?: string | null }, tariffId: string, observed: ObservedQuote, save: boolean): Promise<Outcome<EvidenceResponse>> {
-  const tariff = await loadTariff(admin, tariffId)
+  const [tariff, markupBp] = await Promise.all([loadTariff(admin, tariffId), currentMarkup(admin)])
   if (!tariff) return failure(404, "No se encontró la tarifa.")
   const comparison = compareCase(tariff.document, observed)
-  if (!save) return { ok: true, body: { comparison, saved: null } }
+  if (!save) return { ok: true, body: { comparison, cost: recordedCost(tariff.document, observed, comparison.estimatedCents, markupBp), saved: null } }
 
   let current = comparison
   let previous: TariffVersionRow | null = null
@@ -266,11 +310,11 @@ export async function recordEvidence(admin: SupabaseAdmin, actor: { id: string; 
       return { ok: true, body: [] }
     }
     if (findRepeatedCase(evidenceCases(working.document), observed)) return failure(409, "Esa cotización ya está registrada: mismo destino, paquete, fecha e importe.")
-    return { ok: true, body: [{ ...observed, role: "validation", estimatedCents: current.estimatedCents, recordedAt: new Date().toISOString(), recordedBy: actor.email ?? actor.id }] }
+    return { ok: true, body: [{ ...observed, role: "validation", estimatedCents: current.estimatedCents, recordedAt: new Date().toISOString(), recordedBy: actor.email ?? actor.id, cost: recordedCost(chosen.document, observed, current.estimatedCents, markupBp) }] }
   })
   if (!result.ok) return result
   const row: TariffVersionRow = previous ?? result.body.tariff
-  return { ok: true, body: { comparison: current, saved: { tariffId: row.id, name: row.name, versionNumber: row.versionNumber, otherVersion: row.id !== tariffId } } }
+  return { ok: true, body: { comparison: current, cost: evidenceCases(row.document).find((item) => item.id === observed.id)?.cost ?? null, saved: { tariffId: row.id, name: row.name, versionNumber: row.versionNumber, otherVersion: row.id !== tariffId } } }
 }
 
 /** Aplica las sugerencias elegidas, recalculadas acá con lo guardado: el navegador sólo manda cuáles. */
@@ -283,6 +327,8 @@ export async function acceptSuggestions(admin: SupabaseAdmin, actorId: string, t
   if (!document) return failure(409, "Alguna sugerencia ya no corresponde. Recargá y revisalas de nuevo.")
   const draft = await ensureDraft(admin, actorId, working)
   if (!draft.ok) return { ok: false, response: databaseErrorResponse(draft.error, "evidence_draft") }
+  // Otra solicitud ya creó y editó esa copia: lo suyo no se pisa.
+  if (draft.tariff.id !== working.id && JSON.stringify(draft.tariff.document) !== JSON.stringify(working.document)) return failure(409, "La tarifa cambió. Recargá y revisá las sugerencias de nuevo.")
   const updated = await updateDraft(admin, actorId, draft.tariff, metadataOf(draft.tariff), document)
   return updated.ok ? { ok: true, body: detailOf(updated.tariff) } : { ok: false, response: databaseErrorResponse(updated.error, "evidence_accept") }
 }

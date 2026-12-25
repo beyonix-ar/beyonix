@@ -14,9 +14,11 @@ import {
   type GeoRule,
   type GeoRuleKind,
 } from "@/lib/correo-argentino/simulator/types"
+import { zoneAssignment } from "@/lib/correo-argentino/simulator/national-coverage"
 import { secureShortId } from "@/lib/correo-argentino/simulator/ids"
 import { normalizePostalCode, resolveZone } from "@/lib/correo-argentino/simulator/zones"
 import { formatCents, formatGrams } from "./correo-sim-client"
+import { CoveragePanel, type CoverageActions } from "./coverage-panel"
 import { CommitInput, DraftBar, NoTariffSelected, ok } from "./sim-ui"
 import type { TariffEditor } from "./use-tariff-editor"
 
@@ -46,7 +48,7 @@ function describeRule(rule: GeoRule) {
   }
 }
 
-export function ZonesTab({ editor }: { editor: TariffEditor }) {
+export function ZonesTab({ editor, ...actions }: { editor: TariffEditor } & CoverageActions) {
   const [form, setForm] = useState<RuleForm>(EMPTY_FORM)
   const [formError, setFormError] = useState("")
   const [lookup, setLookup] = useState({ provinceCode: "C", postalCode: "", locality: "" })
@@ -64,6 +66,7 @@ export function ZonesTab({ editor }: { editor: TariffEditor }) {
 
   if (!editor.tariff || !document) return <NoTariffSelected />
 
+  const national = document.coverage !== undefined
   const zones = document.zones
   const setZones = (updater: (current: typeof zones) => typeof zones) => editor.updateDocument((doc) => ({ ...doc, zones: updater(doc.zones) }))
   const setRules = (updater: (current: GeoRule[]) => GeoRule[]) => editor.updateDocument((doc) => ({ ...doc, geoRules: updater(doc.geoRules) }))
@@ -112,6 +115,8 @@ export function ZonesTab({ editor }: { editor: TariffEditor }) {
     setForm((current) => ({ ...EMPTY_FORM, kind: current.kind, effect: current.effect, zoneCode: current.zoneCode }))
   }
 
+  const lookupPostal = normalizePostalCode(lookup.postalCode)
+  const assignment = lookupResult?.ok && lookupPostal ? zoneAssignment(document, { postalCode: lookupPostal.postalCode, provinceCode: lookupPostal.provinceFromCpa ?? lookup.provinceCode }, { ruleId: lookupResult.rule.id, name: lookupResult.zone.name, sameOrigin: lookupResult.sameOrigin }) : null
   const lookupZone = lookupResult?.ok ? lookupResult.zone.code : null
   const lookupRates = lookupZone ? document.rates.filter((rate) => rate.zoneCode === lookupZone && rate.active) : []
 
@@ -119,7 +124,10 @@ export function ZonesTab({ editor }: { editor: TariffEditor }) {
     <>
       {confirmDialog}
       <DraftBar editor={editor} />
-      <AdminSection title="Zonas" eyebrow="Zonificación" compact description="No hay mapas tarifarios precargados: cada zona cubre sólo lo que le asignes con reglas.">
+      <CoveragePanel editor={editor} tariff={editor.tariff} document={document} {...actions} />
+      <details open={!national} className="space-y-5" data-advanced-rules>
+      <summary className="cursor-pointer text-sm font-black text-white hover:text-sky-300">Nombres de zonas y todas las reglas</summary>
+      <AdminSection title="Zonas" eyebrow="Zonificación" compact description="Cada zona cubre lo que le asignes con reglas.">
         {zones.length === 0 ? (
           <div className="flex flex-wrap items-center gap-3">
             <p className="text-sm text-white/60">Sin zonas.</p>
@@ -139,10 +147,17 @@ export function ZonesTab({ editor }: { editor: TariffEditor }) {
         {!readOnly && zones.length > 0 ? <AdminButton className="mt-3" size="sm" icon={<Plus className="size-3.5" />} onClick={addZone}>Agregar zona</AdminButton> : null}
       </AdminSection>
 
-      <AdminSection title="Reglas geográficas" eyebrow="Cobertura" compact description="Cada destino toma la zona de UNA regla: la más específica que coincida.">
+      <AdminSection title="Reglas geográficas" eyebrow="Cobertura" compact description="Cada destino toma la zona de una sola regla.">
         <details className="mb-4 rounded-xl border border-white/8 p-3 text-sm text-white/75">
           <summary className="cursor-pointer font-black text-white">¿Cómo se elige la regla?</summary>
-          <ol className="mt-2 list-decimal space-y-1 pl-5">
+          {national ? <ol className="mt-2 list-decimal space-y-1 pl-5">
+            <li><strong className="text-white">Exclusiones:</strong> si alguna coincide, el destino no se cotiza.</li>
+            <li><strong className="text-white">Código postal</strong> exacto y, después, el rango más angosto.</li>
+            <li><strong className="text-white">Localidad</strong> (provincia y nombre, sin distinguir tildes ni mayúsculas).</li>
+            <li><strong className="text-white">Mismo código postal que el origen:</strong> {zones.find((zone) => zone.code === document.coverage?.sameOriginZoneCode)?.name ?? "—"}.</li>
+            <li><strong className="text-white">Provincia.</strong> Sin ninguna regla, no se cotiza.</li>
+          </ol> : null}
+          <ol hidden={national} className="mt-2 list-decimal space-y-1 pl-5">
             <li><strong className="text-white">Código postal exacto</strong> gana sobre todo lo demás.</li>
             <li><strong className="text-white">Rango de códigos postales</strong>: si hay varios, el más angosto.</li>
             <li><strong className="text-white">Localidad</strong> (provincia + nombre, sin distinguir tildes ni mayúsculas).</li>
@@ -150,7 +165,7 @@ export function ZonesTab({ editor }: { editor: TariffEditor }) {
           </ol>
           <ul className="mt-2 list-disc space-y-1 pl-5">
             <li><strong className="text-white">Origen específico:</strong> sólo desempata dentro del mismo tipo. Un CP exacto para cualquier origen gana sobre una provincia configurada sólo para el origen {document.origin.code}. Para cambiar la zona de ese CP en este origen, cargá el CP exacto con “Sólo para el origen”.</li>
-            <li><strong className="text-white">Exclusiones:</strong> una regla “Excluir” que gana deja el destino sin cobertura; una regla de inclusión más específica funciona como excepción.</li>
+            <li hidden={national}><strong className="text-white">Exclusiones:</strong> una regla “Excluir” que gana deja el destino sin cobertura; una regla de inclusión más específica funciona como excepción.</li>
             <li><strong className="text-white">Conflictos:</strong> si en el nivel ganador hay reglas con resultados distintos, no se cotiza (nunca se elige al azar).</li>
           </ul>
           <p className="mt-2 text-xs text-white/50">El buscador de abajo y el desglose del simulador muestran qué regla ganó y cuáles se descartaron.</p>
@@ -203,7 +218,9 @@ export function ZonesTab({ editor }: { editor: TariffEditor }) {
         ) : null}
       </AdminSection>
 
-      <AdminSection title="Buscar código postal" eyebrow="Verificación" compact description="Muestra qué regla, zona y tarifas aplicarían con esta versión (incluye cambios sin guardar).">
+      </details>
+
+      <AdminSection title="Comprobar un destino" eyebrow="Verificación" compact description="Muestra qué regla, zona y tarifas aplicarían con esta versión (incluye cambios sin guardar).">
         <div className="grid gap-3 sm:grid-cols-3">
           <div><span className="mb-1 block text-10px font-black uppercase tracking-wider text-white/55">Provincia</span>
             <AdminSelect title="Provincia a buscar" value={lookup.provinceCode} searchable onChange={(value) => setLookup((current) => ({ ...current, provinceCode: value }))}>{PROVINCES.map(([code, name]) => <option key={code} value={code}>{name}</option>)}</AdminSelect>
@@ -218,6 +235,7 @@ export function ZonesTab({ editor }: { editor: TariffEditor }) {
             : (
               <div className="space-y-2">
                 <p className="text-white">Zona <strong>{lookupResult.zone.name}</strong> por la regla “{GEO_RULE_KIND_LABELS[lookupResult.rule.kind]}: {describeRule(lookupResult.rule)}”.</p>
+                {assignment ? <p className="text-white/75" data-zone-assignment={assignment.source}><strong className="text-white">{assignment.label}.</strong> {assignment.detail}</p> : null}
                 {lookupResult.trace.discarded.length > 0 ? (
                   <ul className="list-disc space-y-1 pl-5 text-xs text-white/60">{lookupResult.trace.discarded.map((item) => <li key={item.rule}>Descartada: {item.rule} — {item.reason}.</li>)}</ul>
                 ) : null}

@@ -1,7 +1,7 @@
 "use client"
 
 import { useRef, useState } from "react"
-import { Cable, LoaderCircle, Truck } from "lucide-react"
+import { Cable, LoaderCircle } from "lucide-react"
 
 import type {
   CarrierIntegrationId,
@@ -18,6 +18,7 @@ import {
 import type { CorreoArgentinoConnectionTestResult } from "@/lib/correo-argentino/types"
 import { supabase } from "@/lib/supabase/client"
 import { AdminSecondaryButton, AdminSelect } from "../../components/admin-controls"
+import { usePendingSource } from "../logistica/correo-argentino/pending-changes"
 import {
   ConfigChip,
   ConfigConflictNotice,
@@ -52,18 +53,21 @@ function carrierStateChip(carrier: ShippingCarrierOverview) {
 
 interface ShippingCarriersSectionProps {
   overview: ShippingCarriersOverview | null
+  /** Versión de lo guardado; undefined si el servidor no la informa. */
+  version: string | null | undefined
   disabled: boolean
   saving: boolean
   feedback: ConfigFeedback | null
-  onSave: (value: ShippingCarriersSettings) => void
+  onSave: (value: ShippingCarriersSettings, version: string | null | undefined) => void
 }
 
-export function ShippingCarriersSection({ overview, disabled, saving, feedback, onSave }: ShippingCarriersSectionProps) {
+/** Conexión, capacidades y habilitación comercial de Correo Argentino, y cuál es el transportista principal. */
+export function ShippingCarriersSection({ overview, version, disabled, saving, feedback, onSave }: ShippingCarriersSectionProps) {
   const saved = overview?.settings ?? null
   const block = useConfigEditing({
     primaryCarrier: saved?.primaryCarrier ?? "andreani",
     correoEnabled: saved?.correoArgentino.enabled ?? false,
-  })
+  }, version)
   const { draft, editing } = block
   const carriers = overview?.carriers ?? []
   const correo = carriers.find((carrier) => carrier.id === "correo_argentino") ?? null
@@ -74,15 +78,18 @@ export function ShippingCarriersSection({ overview, disabled, saving, feedback, 
     (draft.primaryCarrier !== saved?.primaryCarrier || draft.correoEnabled !== saved?.correoArgentino.enabled)
   const canSave = primaryOptions.some((carrier) => carrier.id === draft.primaryCarrier)
   const inputsDisabled = disabled || saving || !overview
+  usePendingSource("shipping-carriers", { label: "Integración comercial de Correo Argentino", dirty: editing && dirty, discard: block.cancel, leaveOnly: true })
+  // Sin nada que elegir no se muestra un control que no haría nada.
+  const editable = correo !== null && !correo.unavailableReason
 
   return (
     <ConfigSection
-      icon={<Truck className="size-3.5" />}
-      title="Transportistas"
+      icon={<Cable className="size-3.5" />}
+      title="Integración comercial"
       feedback={feedback}
       data-config-block="shipping-carriers"
       data-config-mode={editing ? "edit" : "read"}
-      actions={
+      actions={!editable ? undefined :
         <ConfigEditActions
           editing={editing}
           dirty={dirty}
@@ -94,7 +101,7 @@ export function ShippingCarriersSection({ overview, disabled, saving, feedback, 
           onSave={() => onSave({
             primaryCarrier: draft.primaryCarrier,
             correoArgentino: { enabled: draft.correoEnabled },
-          })}
+          }, block.version)}
         />
       }
     >
@@ -103,11 +110,10 @@ export function ShippingCarriersSection({ overview, disabled, saving, feedback, 
         correoEnabled: { label: "Correo Argentino", format: (enabled) => (enabled ? "Activo" : "Desactivado") },
       }} />
       <p className="mb-2 text-12px leading-4 text-white/62">
-        La tienda muestra modalidades genéricas (envío a domicilio y entrega en sucursal); el transportista
-        sólo se identifica en Admin. Envío BEYONIX se configura aparte.
+        {editable ? "Habilitarlo permite venderlo en la tienda." : "Vender con Correo Argentino está pendiente: falta su integración comercial en el servidor."}
       </p>
       <ConfigValueList>
-        <ConfigValueRow label="Principal" editing={editing} data-carrier-primary={primary?.id}>
+        <ConfigValueRow label="Transportista principal" editing={editing} data-carrier-primary={primary?.id}>
           {editing ? (
             <AdminSelect
               title="Transportista principal"
@@ -126,7 +132,7 @@ export function ShippingCarriersSection({ overview, disabled, saving, feedback, 
             primary?.adminName ?? "Consultando…"
           )}
         </ConfigValueRow>
-        {carriers.map((carrier) => (
+        {carriers.filter((carrier) => carrier.id === "correo_argentino").map((carrier) => (
           <ConfigValueRow
             key={carrier.id}
             label={`${carrier.adminName} · ${carrier.integration}`}
@@ -155,52 +161,46 @@ export function ShippingCarriersSection({ overview, disabled, saving, feedback, 
             )}
           </ConfigValueRow>
         ))}
-        <ConfigValueRow label="Envío BEYONIX · entrega propia" data-carrier="beyonix">
-          {!overview
-            ? "Consultando…"
-            : overview.localDelivery.enabled
-              ? <ConfigChip tone="success" data-carrier-state="active">Activo</ConfigChip>
-              : <ConfigChip tone="warning" data-carrier-state="inactive">Desactivado</ConfigChip>}
-        </ConfigValueRow>
       </ConfigValueList>
       {carriers.filter((carrier) => carrier.unavailableReason).map((carrier) => (
         <p key={carrier.id} className="mt-1.5 text-12px leading-4 text-white/62" data-carrier-unavailable={carrier.id}>
           {carrier.adminName}: {carrier.unavailableReason}
         </p>
       ))}
-      <p className="mt-1.5 text-12px leading-4 text-white/62">
-        La venta de Andreani se activa o pausa desde su bloque de integración.
-      </p>
 
-      <ConfigDisclosure summary="Ver servicios, capacidades y pendientes" className="mt-2" data-carrier-capabilities>
-        {carriers.map((carrier) => (
-          <div key={carrier.id} className="mb-2" data-carrier-detail={carrier.id}>
-            <p className="font-bold">{carrier.adminName}</p>
-            <p>Servicios: {carrier.services.join(", ")}</p>
-            {carrier.integrations.map((integration) => (
-              <p key={integration.id} data-carrier-integration={integration.id}>
-                {integration.name}: {integration.environment} · {integration.configured ? "credenciales cargadas" : "credenciales incompletas"}
-              </p>
-            ))}
-            <ul>
-              {CARRIER_CAPABILITY_KEYS.map((key) => (
-                <li key={key}>{CARRIER_CAPABILITY_LABELS[key]}: {CAPABILITY_STATE_LABELS[carrier.capabilities[key]]}</li>
-              ))}
-            </ul>
-            {carrier.pending.length ? (
-              <>
-                <p className="mt-1 font-semibold">Pendiente de habilitación</p>
-                <ul data-carrier-pending={carrier.id}>
-                  {carrier.pending.map((item) => <li key={item}>{item}</li>)}
-                </ul>
-              </>
-            ) : null}
-          </div>
-        ))}
-      </ConfigDisclosure>
+      {correo ? <CarrierCapabilities carrier={correo} /> : null}
 
       {correo ? <CorreoArgentinoConnection integrations={correo.integrations} /> : null}
     </ConfigSection>
+  )
+}
+
+/** Servicios, capacidades y pendientes de un transportista. Nunca muestra credenciales. */
+export function CarrierCapabilities({ carrier }: { carrier: ShippingCarrierOverview }) {
+  return (
+    <ConfigDisclosure summary="Ver servicios, capacidades y pendientes" className="mt-2" data-carrier-capabilities>
+      <div data-carrier-detail={carrier.id}>
+        <p>Servicios: {carrier.services.join(", ")}</p>
+        {carrier.integrations.map((integration) => (
+          <p key={integration.id} data-carrier-integration={integration.id}>
+            {integration.name}: {integration.environment} · {integration.configured ? "credenciales cargadas" : "credenciales incompletas"}
+          </p>
+        ))}
+        <ul>
+          {CARRIER_CAPABILITY_KEYS.map((key) => (
+            <li key={key}>{CARRIER_CAPABILITY_LABELS[key]}: {CAPABILITY_STATE_LABELS[carrier.capabilities[key]]}</li>
+          ))}
+        </ul>
+        {carrier.pending.length ? (
+          <>
+            <p className="mt-1 font-semibold">Pendiente de habilitación</p>
+            <ul data-carrier-pending={carrier.id}>
+              {carrier.pending.map((item) => <li key={item}>{item}</li>)}
+            </ul>
+          </>
+        ) : null}
+      </div>
+    </ConfigDisclosure>
   )
 }
 

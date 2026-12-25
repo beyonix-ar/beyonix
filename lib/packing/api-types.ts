@@ -10,7 +10,7 @@ export interface AlternativeQuote {
   eta: { minDays: number | null; maxDays: number | null } | null
   message: string | null
   /** Por qué no hay importe; null si lo hay. */
-  issue?: "no_coverage" | "weight_out_of_range" | "invalid_tariff" | "multiple_parcels" | "product_data" | "packaging" | null
+  issue?: "no_coverage" | "weight_out_of_range" | "invalid_tariff" | "multiple_parcels" | "product_data" | "packaging" | "destination" | null
   /** Cómo se llegó al importe. */
   detail?: { rateId: string; minWeightG: number; maxWeightG: number } | null
   /** Respaldo del importe en cotizaciones reales; null si la tarifa no registra ninguna. */
@@ -31,11 +31,21 @@ export interface AlternativeLogistics<Breakdown = never> {
   breakdown?: Breakdown | null
 }
 
+/**
+ * Coherencia entre provincia, localidad y código postal, y con qué fuente. No
+ * dice nada sobre la zona, la tarifa ni si el transportista entrega ahí.
+ * verified: coinciden. conflict: el catálogo los contradice. unverified e
+ * insufficient: no hay datos con que afirmarlo. unavailable: el catálogo no respondió.
+ */
+export interface DestinationAddress { status: "verified" | "unverified" | "conflict" | "insufficient" | "unavailable"; source: string | null; message: string }
+
 export interface PackingResponse<Breakdown = never> {
   plan: PackingPlan
   logistics: Record<string, AlternativeLogistics<Breakdown>>
   /** Por qué no hay costo (sin tarifa, simulador desactivado, falta destino…). */
   quoteNotice: PackingNotice | null
+  /** null: sin tarifa o sin destino. */
+  address?: DestinationAddress | null
 }
 
 /** Por qué no se pudo leer o guardar la configuración. Sólo la tabla inexistente habilita el modo navegador. */

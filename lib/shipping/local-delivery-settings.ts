@@ -1,4 +1,5 @@
 import { createAdminClient } from "../supabase/admin.ts"
+import { saveVersionedSetting } from "../versioned-setting.ts"
 import {
   LOCAL_DELIVERY_SETTINGS_KEY,
   normalizeStoredLocalDeliverySettings,
@@ -38,25 +39,16 @@ export async function readLocalDeliverySettings(
 }
 
 /**
- * Guarda el bloque completo sólo si la fila sigue siendo la que se leyó: la
- * condición viaja en la misma sentencia, así dos guardados simultáneos nunca
- * se pisan. `false` = otra persona la cambió (o la creó) antes.
+ * Guarda el bloque completo sólo si la fila sigue siendo la que se leyó.
+ * `false` = otra persona la cambió (o la creó) antes.
  */
 export async function saveLocalDeliverySettings(
   admin: ReturnType<typeof createAdminClient>,
   input: { settings: LocalDeliverySettings; version: string | null; actorId: string; updatedAt: string },
 ): Promise<boolean> {
-  const row = { value: input.settings, updated_by: input.actorId, updated_at: input.updatedAt }
-  if (input.version === null) {
-    const { error } = await admin.from("site_settings").insert({ key: LOCAL_DELIVERY_SETTINGS_KEY, ...row })
-    if (error?.code === "23505") return false
-    if (error) throw new LocalDeliverySettingsUnavailableError()
-    return true
+  try {
+    return await saveVersionedSetting(admin, { key: LOCAL_DELIVERY_SETTINGS_KEY, value: input.settings, version: input.version, actorId: input.actorId, updatedAt: input.updatedAt })
+  } catch {
+    throw new LocalDeliverySettingsUnavailableError()
   }
-  const { data, error } = await admin.from("site_settings").update(row)
-    .eq("key", LOCAL_DELIVERY_SETTINGS_KEY)
-    .eq("updated_at", input.version)
-    .select("key")
-  if (error) throw new LocalDeliverySettingsUnavailableError()
-  return (data ?? []).length === 1
 }

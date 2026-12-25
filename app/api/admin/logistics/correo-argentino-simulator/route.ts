@@ -8,7 +8,9 @@ import {
   loadTariffs,
   NO_STORE,
 } from "@/lib/correo-argentino/simulator/server"
-import { reproduceCases, validationMetrics } from "@/lib/correo-argentino/simulator/evidence"
+import { costStatistics } from "@/lib/correo-argentino/simulator/cost-metrics"
+import { evidenceCases, reproduceCases, validationMetrics } from "@/lib/correo-argentino/simulator/evidence"
+import { coverageSummary } from "@/lib/correo-argentino/simulator/national-coverage"
 import { analyzeTariffDocument } from "@/lib/correo-argentino/simulator/validation"
 
 export const runtime = "nodejs"
@@ -54,6 +56,7 @@ export async function GET(request: Request) {
           observations: reproduceCases(tariff.document).length,
           validations: validation.count + validation.withoutEstimate, exactValidations: validation.exact,
         },
+        coverage: coverageSummary(tariff.document),
         postalCodes: tariff.document.geoRules.flatMap((rule) => (rule.kind === "postal_code" && rule.postalCode && rule.provinceCode ? [{ postalCode: rule.postalCode, provinceCode: rule.provinceCode }] : [])),
       }
     })
@@ -83,6 +86,8 @@ export async function GET(request: Request) {
       },
       warnings,
       today,
+      // Las cotizaciones nuevas pueden estar en un borrador posterior de la misma tarifa: se cuentan una vez.
+      costs: active ? costStatistics(tariffs.filter((tariff) => tariff.familyId === active.familyId).sort((a, b) => a.versionNumber - b.versionNumber).flatMap((tariff) => evidenceCases(tariff.document))) : null,
     }
     return Response.json(body, { headers: NO_STORE })
   } catch (error) {

@@ -241,6 +241,7 @@ test("aislamiento: ningún código público, de checkout o de envíos importa el
     path.join("app", "api", "admin", "logistics", "carriers"),
     path.join("lib", "shipping", "multicarrier", "preview-server.ts"),
     path.join("lib", "shipping", "multicarrier", "config-db.test.ts"),
+    path.join("lib", "shipping", "multicarrier", "admin-carriers.browser.test.tsx"),
   ]
   const previewUsers: string[] = []
   const walk = (dir: string) => {

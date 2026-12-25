@@ -171,6 +171,7 @@ test("vista previa y ventas no comparten consultas: cancelar una no toca la otra
   const preview = new AbortController()
   const { createAdminClient } = await import("../../supabase/admin.ts")
   const previewing = previewCheckout(createAdminClient() as never, "admin", {
+    mode: "experimental",
     items: [{ productId: 10, variantId: null, quantity: 1 }], destination: { provincia: "Santa Fe", localidad: "Rosario", cpDestino: "2000" },
     carriers: { andreani: true, beyonix: false, correo_argentino: false }, now: "2026-12-23T12:00", accreditedAt: null, payment: "mercadopago",
     rules: parseCarrierRules(DEFAULT_CARRIER_RULES), schedule: parseLocalSchedule(DEFAULT_LOCAL_SCHEDULE),
@@ -233,6 +234,7 @@ test("vista previa de Andreani: el desglose usa sólo lo que informa y coincide 
   simulate(t)
   const { createAdminClient } = await import("../../supabase/admin.ts")
   const data = await previewCheckout(createAdminClient() as never, "admin", {
+    mode: "experimental",
     items: [{ productId: 10, variantId: null, quantity: 1 }], destination: { provincia: "Santa Fe", localidad: "Rosario", cpDestino: "2000" },
     carriers: { andreani: true, beyonix: false, correo_argentino: false }, now: "2026-12-23T12:00", accreditedAt: null, payment: "mercadopago",
     rules: parseCarrierRules(DEFAULT_CARRIER_RULES), schedule: parseLocalSchedule(DEFAULT_LOCAL_SCHEDULE),
@@ -257,6 +259,7 @@ test("vista previa de Andreani: un peso facturable menor que el físico no se mu
   t.after(() => { chargeableGrams = previous })
   const { createAdminClient } = await import("../../supabase/admin.ts")
   const data = await previewCheckout(createAdminClient() as never, "admin", {
+    mode: "experimental",
     items: [{ productId: 10, variantId: null, quantity: 2 }], destination: { provincia: "Santa Fe", localidad: "Rosario", cpDestino: "2000" },
     carriers: { andreani: true, beyonix: false, correo_argentino: false }, now: "2026-12-23T12:00", accreditedAt: null, payment: "mercadopago",
     rules: parseCarrierRules(DEFAULT_CARRIER_RULES), schedule: parseLocalSchedule(DEFAULT_LOCAL_SCHEDULE),

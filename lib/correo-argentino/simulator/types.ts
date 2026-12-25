@@ -225,6 +225,23 @@ export interface EvidenceCase {
   estimatedCents: number | null
   recordedAt: string | null
   recordedBy: string | null
+  /** Condiciones al registrarla. Ausente en las cotizaciones de origen. */
+  cost?: RecordedCost
+}
+
+/** Zona, pesos e importes comerciales vigentes al registrar un costo real. No cambian aunque después cambie la tarifa. */
+export interface RecordedCost {
+  /** Los calcula el servidor con la tarifa y el recargo de ese momento. */
+  zoneCode: string | null
+  volumetricWeightG: number | null
+  billableWeightG: number | null
+  markupBp: number | null
+  /** Tarifa estimada + recargo + redondeo, antes de bonificar. */
+  commercialCents: number | null
+  /** Los informa quien registra, si corresponde a un envío. */
+  orderRef: string | null
+  chargedCents: number | null
+  bonusCents: number | null
 }
 
 /** Respaldo de la tarifa. Lo escribe sólo el servidor; el editor de tarifas no puede cambiarlo. */
@@ -233,6 +250,22 @@ export interface TariffEvidence {
   /** Generador automático que creó el tarifario, si corresponde. */
   baseline: string | null
   cases: EvidenceCase[]
+}
+
+/**
+ * Cobertura nacional según la zonificación documentada por Correo Argentino.
+ * Su presencia activa las reglas nacionales (zones.ts): exclusiones primero,
+ * código postal igual al del origen y asignación por provincia. Una tarifa sin
+ * esto se resuelve como siempre, así que lo ya simulado se reproduce igual.
+ */
+export interface TariffCoverage {
+  schemaVersion: 1
+  /** Documento del que salió la asignación (national-coverage.ts). */
+  matrix: string
+  /** Origen para el que vale. Con otro origen, las reglas documentadas no se aplican. */
+  origin: { code: string; postalCode: string; provinceCode: ProvinceCode }
+  /** Zona de un destino con el mismo código postal que el origen. */
+  sameOriginZoneCode: string
 }
 
 /** Contenido versionado de una tarifa (snapshot completo e inmutable al publicar). */
@@ -248,6 +281,8 @@ export interface TariffDocument {
   multiParcelPolicy: "unsupported"
   /** Ausente en las tarifas cargadas a mano sin cotizaciones registradas. */
   evidence?: TariffEvidence
+  /** Ausente si la tarifa sólo cubre lo que se le asignó a mano. */
+  coverage?: TariffCoverage
 }
 
 export interface TariffMetadata {
@@ -412,6 +447,8 @@ export interface QuoteResult {
     name: string
     ruleId: string
     ruleKind: GeoRuleKind
+    /** El destino tiene el mismo código postal que el origen (cobertura nacional). */
+    sameOrigin?: true
     /** Por qué ganó esa regla y qué reglas coincidentes se descartaron. */
     explanation: string
     discarded: Array<{ rule: string; reason: string }>

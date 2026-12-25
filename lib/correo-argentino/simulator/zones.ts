@@ -17,6 +17,14 @@
  * `include` más específica funciona como excepción de una regla general.
  * Si en el nivel ganador hay reglas con resultados distintos (otra zona o
  * incluir/excluir) el resultado es ZONE_CONFLICT: nunca se elige al azar.
+ *
+ * COBERTURA NACIONAL (tarifas con `coverage`). Cambia dos cosas y conserva el
+ * resto; las tarifas anteriores no la tienen y se resuelven como arriba:
+ *   1. Una exclusión que coincide gana siempre, aunque haya una regla más específica.
+ *   2. Excepciones: código postal > rango > localidad.
+ *   3. Mismo código postal (y provincia) que el origen.
+ *   4. Provincia, sólo si el origen es el de la matriz documentada.
+ *   5. Sin datos suficientes no hay zona: nunca se supone una.
  */
 
 import type { GeoRule, GeoRuleKind, SimDestination, SimZone, TariffDocument } from "./types.ts"
@@ -115,19 +123,29 @@ export interface ZoneTrace {
   discarded: Array<{ rule: string; reason: string }>
 }
 
-function traceOf(candidates: readonly GeoRule[], winner: GeoRule): ZoneTrace {
+function traceOf(candidates: readonly GeoRule[], winner: GeoRule, precedence: string): ZoneTrace {
   return {
-    explanation: `Ganó ${describeGeoRule(winner)}. Precedencia: código postal > rango (el más angosto) > localidad > provincia; dentro del mismo tipo, la regla del origen gana a la genérica.`,
+    explanation: `Ganó ${describeGeoRule(winner)}. Precedencia: ${precedence}`,
     discarded: candidates.filter((rule) => rule !== winner).map((rule) => ({ rule: describeGeoRule(rule), reason: lossReason(rule, winner) })),
   }
 }
 
 export type ZoneResolution =
-  | { ok: true; zone: SimZone; rule: GeoRule; trace: ZoneTrace }
-  | { ok: false; code: "NO_ZONE" | "DESTINATION_EXCLUDED" | "ZONE_CONFLICT" | "ZONE_NOT_FOUND"; message: string; rule: GeoRule | null }
+  | { ok: true; zone: SimZone; rule: GeoRule; trace: ZoneTrace; sameOrigin?: true }
+  | { ok: false; code: "NO_ZONE" | "DESTINATION_EXCLUDED" | "ZONE_CONFLICT" | "ZONE_NOT_FOUND" | "ORIGIN_NOT_COVERED"; message: string; rule: GeoRule | null }
+
+type ZoneRules = Pick<TariffDocument, "zones" | "geoRules"> & Partial<Pick<TariffDocument, "coverage" | "origin">>
+
+/** La matriz documentada vale sólo para el origen con el que se cargó. */
+export function coverageMatchesOrigin({ coverage, origin }: Partial<Pick<TariffDocument, "coverage" | "origin">>) {
+  return Boolean(coverage && origin && coverage.origin.code === origin.code && coverage.origin.postalCode === origin.postalCode && coverage.origin.provinceCode === origin.provinceCode)
+}
+
+/** Regla implícita: mismo código postal que el origen. */
+const SAME_ORIGIN_RULE_ID = "mismo-cp-que-origen"
 
 export function resolveZone(
-  document: Pick<TariffDocument, "zones" | "geoRules">,
+  document: ZoneRules,
   destination: SimDestination,
   originCode: string,
 ): ZoneResolution {
@@ -138,6 +156,28 @@ export function resolveZone(
       const b = specificity(right)
       return b[0] - a[0] || b[1] - a[1] || b[2] - a[2]
     })
+  const { coverage } = document
+  if (!coverage) return pickWinner(document, candidates, PRECEDENCE)
+
+  const excluded = candidates.find((rule) => rule.effect === "exclude")
+  if (excluded) return { ok: false, code: "DESTINATION_EXCLUDED", message: "El destino está excluido de la cobertura configurada.", rule: excluded }
+  if (candidates.some((rule) => rule.kind !== "province")) return pickWinner(document, candidates, NATIONAL_PRECEDENCE)
+  if (!coverageMatchesOrigin(document)) {
+    return { ok: false, code: "ORIGIN_NOT_COVERED", message: "La zonificación se cargó para otro origen: hay que revisarla antes de cotizar.", rule: null }
+  }
+  if (destination.postalCode === coverage.origin.postalCode && destination.provinceCode === coverage.origin.provinceCode) {
+    const rule: GeoRule = { id: SAME_ORIGIN_RULE_ID, kind: "postal_code", effect: "include", zoneCode: coverage.sameOriginZoneCode, provinceCode: destination.provinceCode, locality: null, postalCode: destination.postalCode, postalFrom: null, postalTo: null, originCode, notes: null }
+    const result = pickWinner(document, [rule, ...candidates], NATIONAL_PRECEDENCE)
+    return result.ok ? { ...result, sameOrigin: true } : result
+  }
+  return pickWinner(document, candidates, NATIONAL_PRECEDENCE)
+}
+
+const PRECEDENCE = "código postal > rango (el más angosto) > localidad > provincia; dentro del mismo tipo, la regla del origen gana a la genérica."
+const NATIONAL_PRECEDENCE = "exclusiones > código postal > rango > localidad > mismo código postal que el origen > provincia; dentro del mismo tipo, la regla del origen gana a la genérica."
+
+/** `candidates`: reglas que coinciden, de la más específica a la más general. */
+function pickWinner(document: ZoneRules, candidates: readonly GeoRule[], precedence: string): ZoneResolution {
   if (candidates.length === 0) {
     return { ok: false, code: "NO_ZONE", message: "Ninguna regla geográfica cubre este destino.", rule: null }
   }
@@ -158,5 +198,5 @@ export function resolveZone(
   if (!zone) {
     return { ok: false, code: "ZONE_NOT_FOUND", message: `La regla apunta a la zona “${winner.zoneCode}”, que no existe.`, rule: winner }
   }
-  return { ok: true, zone, rule: winner, trace: traceOf(candidates, winner) }
+  return { ok: true, zone, rule: winner, trace: traceOf(candidates, winner, precedence) }
 }

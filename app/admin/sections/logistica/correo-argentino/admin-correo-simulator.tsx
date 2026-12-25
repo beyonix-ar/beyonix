@@ -1,10 +1,10 @@
 "use client"
 
-import { lazy, Suspense, useCallback, useEffect, useRef, useState, type KeyboardEvent } from "react"
+import { lazy, Suspense, useCallback, useEffect, useEffectEvent, useRef, useState, type KeyboardEvent, type ReactNode } from "react"
 import Link from "next/link"
 import { ArrowLeft } from "lucide-react"
 
-import { AdminInfoBlock, AdminPageHeader, AdminSkeleton } from "@/app/admin/components/admin-controls"
+import { AdminButton, AdminInfoBlock, AdminPageHeader, AdminSelect, AdminSkeleton } from "@/app/admin/components/admin-controls"
 import type { OverviewResponse } from "@/lib/correo-argentino/simulator/api-types"
 import { adminJson, defaultTariffId, errorMessage, RequestError, SIM_API } from "./correo-sim-client"
 import { CalibrationTab } from "./calibration-tab"
@@ -16,22 +16,45 @@ import { SimulatorTab } from "./simulator-tab"
 import { SummaryTab } from "./summary-tab"
 import { TariffsTab } from "./tariffs-tab"
 import { PendingChangesProvider, usePendingChanges, usePendingSource } from "./pending-changes"
+import { ExclusionConfirmHost } from "./exclusion-confirm"
 import { useTariffEditor } from "./use-tariff-editor"
 import { ZonesTab } from "./zones-tab"
-import { DRAFT_PLACES, isSection, SECTIONS, TABS, type Navigate, type SimPlace, type SimSection, type SimTab } from "./places"
+import { DRAFT_PLACES, isSection, placeLabel, SECTIONS, TABS, type Navigate, type SimPlace, type SimSection, type SimTab } from "./places"
 
 // Se descarga recién al abrir la pestaña (la vista 3D, recién al tener un paquete). El motor corre en el servidor.
 const PackingTab = lazy(() => import("./packing/packing-tab"))
 
+/** El simulador en una página propia. En Admin se abre dentro de Transportistas (CorreoSimulatorShell). */
 export function AdminCorreoSimulator({ initialPlace = "resumen" }: { initialPlace?: SimPlace }) {
   return (
     <PendingChangesProvider>
-      <CorreoSimulatorShell initialPlace={initialPlace} />
+      <div className="space-y-5 p-4 sm:p-6 lg:p-8">
+        <AdminPageHeader
+          eyebrow="Logística"
+          title="Correo Argentino"
+          description="Tarifario propio y simulador de envíos. Sólo para administración: no se vende en la tienda."
+          actions={<Link href="/admin/logistica" className="inline-flex items-center gap-1.5 text-sm font-bold text-beyonix-cyan hover:text-white"><ArrowLeft className="size-4" />Volver a Logística</Link>}
+        />
+        <CorreoSimulatorShell initialPlace={initialPlace} />
+      </div>
     </PendingChangesProvider>
   )
 }
 
-function CorreoSimulatorShell({ initialPlace }: { initialPlace: SimPlace }) {
+export interface CorreoEmbedding {
+  /** Lugar pedido desde afuera (enlace o aviso); un objeto nuevo repite el pedido. */
+  request: { place: SimPlace }
+  onPlace: (place: SimPlace) => void
+  /** Cambió algo que el panel resume (tarifario vigente, simulación activada…). */
+  onChanged: () => void
+  /** Conexión y habilitación comercial, dentro de Integración. */
+  integration: ReactNode
+}
+
+const TOOLS: readonly SimPlace[] = ["tarifas", "zonas", "simulador", "embalaje", "motor", "calibracion", "evidencias", "integracion"]
+
+/** Con `embedded` no hay pestañas propias: el resumen es el inicio y cada herramienta vuelve a él. */
+export function CorreoSimulatorShell({ initialPlace, embedded }: { initialPlace: SimPlace; embedded?: CorreoEmbedding }) {
   const { guard } = usePendingChanges()
   const [place, setPlace] = useState<SimPlace>(initialPlace)
   const [lastSection, setLastSection] = useState<SimSection>(isSection(initialPlace) ? initialPlace : "zonas")
@@ -62,9 +85,13 @@ function CorreoSimulatorShell({ initialPlace }: { initialPlace: SimPlace }) {
       return false
     }
   }, [])
-  const refresh = useCallback(async () => { await loadOverview() }, [loadOverview])
+  const notifyChanged = embedded?.onChanged
+  const refresh = useCallback(async () => {
+    await loadOverview()
+    notifyChanged?.()
+  }, [loadOverview, notifyChanged])
 
-  useEffect(() => { void refresh() }, [refresh])
+  useEffect(() => { void loadOverview() }, [loadOverview])
 
   // Foco en la pestaña activa (también tras confirmar o cancelar el diálogo de cambios).
   const focusTab = useRef(false)
@@ -103,8 +130,12 @@ function CorreoSimulatorShell({ initialPlace }: { initialPlace: SimPlace }) {
       setPlace(next)
       if (isSection(next)) setLastSection(next)
       if (next === "simulador" || next === "motor") setPackingMounted(true)
+      embedded?.onPlace(next)
     }, next)
   }
+  const request = embedded?.request
+  const openRequested = useEffectEvent((next: SimPlace) => goTo(next))
+  useEffect(() => { if (request) openRequested(request.place) }, [request])
   const goToTab = (next: SimTab) => { if (next !== tab) goTo(next === "avanzada" ? lastSection : next) }
 
   const onTabKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
@@ -118,19 +149,22 @@ function CorreoSimulatorShell({ initialPlace }: { initialPlace: SimPlace }) {
 
   return (
     // Cursor coherente en todo el módulo, también en controles nativos (casillas, fechas, desplegables).
-    <div className="space-y-5 p-4 sm:p-6 lg:p-8 [&_button:not(:disabled)]:cursor-pointer [&_button:disabled]:cursor-not-allowed [&_input[type=checkbox]:not(:disabled)]:cursor-pointer [&_input[type=date]:not(:disabled)]:cursor-pointer [&_label:has(input[type=checkbox]:not(:disabled))]:cursor-pointer [&_summary]:cursor-pointer">
-      <AdminPageHeader
-        eyebrow="Logística"
-        title="Correo Argentino"
-        description="Tarifario propio y simulador de envíos. Sólo para administración: no se vende en la tienda."
-        actions={<Link href="/admin/logistica" className="inline-flex items-center gap-1.5 text-sm font-bold text-beyonix-cyan hover:text-white"><ArrowLeft className="size-4" />Volver a Logística</Link>}
-      />
+    <div className="space-y-5 [&_button:not(:disabled)]:cursor-pointer [&_button:disabled]:cursor-not-allowed [&_input[type=checkbox]:not(:disabled)]:cursor-pointer [&_input[type=date]:not(:disabled)]:cursor-pointer [&_label:has(input[type=checkbox]:not(:disabled))]:cursor-pointer [&_summary]:cursor-pointer">
+      <ExclusionConfirmHost />
       {forbidden ? <p role="alert" className="text-sm font-bold text-red-300">Sólo Admin y Super Admin pueden usar el simulador de Correo Argentino.</p> : null}
       {loadError ? <p role="alert" className="text-sm font-bold text-red-300">{loadError} <button type="button" className="underline hover:text-white" onClick={() => void refresh()}>Reintentar</button></p> : null}
 
       {!forbidden ? (
         <>
-          <div role="tablist" aria-label="Secciones del simulador de Correo Argentino" className="flex flex-wrap gap-2">
+          {embedded ? (place === "resumen" ? null : (
+            <div className="flex flex-wrap items-center justify-between gap-3" data-correo-tool={place}>
+              <div className="flex flex-wrap items-center gap-3">
+                <AdminButton size="sm" icon={<ArrowLeft className="size-3.5" />} onClick={() => goTo("resumen")}>Resumen de Correo</AdminButton>
+                <h3 className="text-base font-black text-white">{placeLabel(place)}</h3>
+              </div>
+              <div className="w-full sm:w-64"><AdminSelect title="Otra herramienta de Correo Argentino" value={place} onChange={(value) => { const next = TOOLS.find((item) => item === value); if (next) goTo(next) }}>{TOOLS.map((item) => <option key={item} value={item}>{placeLabel(item)}</option>)}</AdminSelect></div>
+            </div>
+          )) : <div role="tablist" aria-label="Secciones del simulador de Correo Argentino" className="flex flex-wrap gap-2">
             {TABS.map(([value, label], index) => (
               <button
                 key={value}
@@ -148,9 +182,9 @@ function CorreoSimulatorShell({ initialPlace }: { initialPlace: SimPlace }) {
                 {label}
               </button>
             ))}
-          </div>
+          </div>}
 
-          <div role="tabpanel" id={`correo-sim-panel-${tab}`} aria-labelledby={`correo-sim-tab-${tab}`} className="space-y-5">
+          <div {...(embedded ? {} : { role: "tabpanel", id: `correo-sim-panel-${tab}`, "aria-labelledby": `correo-sim-tab-${tab}` })} className="space-y-5">
             {!overview ? (
               loadError ? null : <AdminSkeleton rows={6} />
             ) : tab === "resumen" ? (
@@ -159,17 +193,17 @@ function CorreoSimulatorShell({ initialPlace }: { initialPlace: SimPlace }) {
               <TariffsTab overview={overview} editor={editor} selectedId={selectedId} onSelect={selectTariff} onChanged={refresh} onReady={tariffReady} onNavigate={goTo} />
             ) : tab === "avanzada" ? (
               <>
-                <nav aria-label="Configuración avanzada" className="flex flex-wrap gap-x-5 gap-y-1 border-b border-white/10">
+                {embedded ? null : <nav aria-label="Configuración avanzada" className="flex flex-wrap gap-x-5 gap-y-1 border-b border-white/10">
                   {SECTIONS.map(([value, label]) => (
                     <button key={value} type="button" aria-current={place === value ? "page" : undefined} onClick={() => goTo(value)}
                       className={`-mb-px border-b-2 px-0.5 py-2 text-sm font-bold transition-colors ${place === value ? "border-beyonix-cyan text-white" : "border-transparent text-white/65 hover:text-beyonix-cyan"}`}>{label}</button>
                   ))}
-                </nav>
-                {place === "zonas" ? <ZonesTab editor={editor} />
+                </nav>}
+                {place === "zonas" ? <ZonesTab editor={editor} onReady={tariffReady} onChanged={refresh} onNavigate={goTo} />
                   : place === "embalaje" ? <PackagingTab editor={editor} />
                   : place === "evidencias" ? <EvidencePanel overview={overview} editor={editor} onSelect={selectTariff} onSaved={evidenceSaved} onReady={tariffReady} />
                   : place === "calibracion" ? <CalibrationTab overview={overview} onChanged={refresh} />
-                  : place === "integracion" ? <SettingsTab overview={overview} onSaved={refresh} />
+                  : place === "integracion" ? <><SettingsTab overview={overview} onSaved={refresh} />{embedded?.integration}</>
                   : null}
               </>
             ) : null}

@@ -24,6 +24,8 @@ import {
   type RateRule,
   type ServiceLimits,
   type SimZone,
+  type RecordedCost,
+  type TariffCoverage,
   type TariffDocument,
   type TariffEvidence,
   type TariffMetadata,
@@ -31,7 +33,7 @@ import {
 } from "./types.ts"
 import { isValidVolumetricDivisor } from "./parcel.ts"
 import { isCalendarDate, isIsoTimestamp } from "./strict-values.ts"
-import { normalizeLocality } from "./zones.ts"
+import { coverageMatchesOrigin, normalizeLocality } from "./zones.ts"
 import { CORREO_ARGENTINO_PROVINCE_CODES } from "../provinces.ts"
 
 export class TariffValidationError extends Error {
@@ -83,6 +85,9 @@ function int(value: unknown, path: string, min: number, max: number): number {
   }
   return value
 }
+
+/** Versión de una fila para el control de concurrencia. */
+export const parseRowVersion = (value: unknown, path: string) => int(value, path, 1, Number.MAX_SAFE_INTEGER)
 
 function optInt(value: unknown, path: string, min: number, max: number): number | null {
   return value === null || value === undefined ? null : int(value, path, min, max)
@@ -311,6 +316,38 @@ export function parseEvidenceCase(value: unknown, path: string): EvidenceCase {
     estimatedCents: optInt(source.estimatedCents, `${path}.estimatedCents`, 1, TARIFF_LIMITS.maxCents),
     recordedAt: isIsoTimestamp(source.recordedAt) ? source.recordedAt : null,
     recordedBy: cleanText(source.recordedBy, `${path}.recordedBy`, 200),
+    ...(source.cost == null ? {} : { cost: parseCost(source.cost, `${path}.cost`) }),
+  }
+}
+
+function parseCost(value: unknown, path: string): RecordedCost {
+  const source = obj(value, path)
+  const cents = (field: string) => optInt(source[field], `${path}.${field}`, 0, TARIFF_LIMITS.maxCents)
+  return {
+    zoneCode: source.zoneCode == null ? null : code(source.zoneCode, `${path}.zoneCode`),
+    volumetricWeightG: optInt(source.volumetricWeightG, `${path}.volumetricWeightG`, 0, TARIFF_LIMITS.maxVolumeCm3),
+    billableWeightG: optInt(source.billableWeightG, `${path}.billableWeightG`, 0, TARIFF_LIMITS.maxVolumeCm3),
+    markupBp: optInt(source.markupBp, `${path}.markupBp`, 0, TARIFF_LIMITS.maxBp),
+    commercialCents: cents("commercialCents"),
+    orderRef: cleanText(source.orderRef, `${path}.orderRef`, 60),
+    chargedCents: cents("chargedCents"),
+    bonusCents: cents("bonusCents"),
+  }
+}
+
+function parseCoverage(value: unknown): TariffCoverage {
+  const source = obj(value, "coverage")
+  if (source.schemaVersion !== 1) throw new TariffValidationError("coverage.schemaVersion", "versión de esquema no soportada")
+  const origin = obj(source.origin, "coverage.origin")
+  return {
+    schemaVersion: 1,
+    matrix: code(source.matrix, "coverage.matrix"),
+    origin: {
+      code: code(origin.code, "coverage.origin.code"),
+      postalCode: postal(origin.postalCode, "coverage.origin.postalCode", true) as string,
+      provinceCode: province(origin.provinceCode, "coverage.origin.provinceCode", true) as string,
+    },
+    sameOriginZoneCode: code(source.sameOriginZoneCode, "coverage.sameOriginZoneCode"),
   }
 }
 
@@ -338,6 +375,7 @@ export function parseTariffDocument(value: unknown): TariffDocument {
     insurance: parseInsurance(source.insurance),
     multiParcelPolicy: "unsupported",
     ...(source.evidence == null ? {} : { evidence: parseEvidence(source.evidence) }),
+    ...(source.coverage == null ? {} : { coverage: parseCoverage(source.coverage) }),
   }
 }
 
@@ -466,6 +504,19 @@ export function analyzeTariffDocument(document: TariffDocument, metadata?: Pick<
   }
   if (document.geoRules.filter((rule) => rule.effect === "include").length === 0) {
     error("NO_GEO_COVERAGE", "Ninguna regla geográfica asigna destinos a una zona.")
+  }
+
+  // Cobertura nacional
+  if (document.coverage) {
+    if (!coverageMatchesOrigin(document)) error("COVERAGE_ORIGIN_MISMATCH", "La zonificación se cargó para otro origen. No se aplica al actual: hay que asignar las zonas de nuevo.")
+    if (!zoneCodes.has(document.coverage.sameOriginZoneCode)) error("COVERAGE_UNKNOWN_ZONE", `La zona de los envíos dentro del mismo código postal (“${document.coverage.sameOriginZoneCode}”) no existe.`)
+    const assigned = new Set(document.geoRules.filter((rule) => rule.kind === "province").map((rule) => rule.provinceCode))
+    const missing = [...PROVINCE_CODES].filter((item) => !assigned.has(item))
+    if (missing.length > 0) warning("PROVINCES_WITHOUT_ZONE", `Hay ${missing.length} provincias sin zona: ${missing.join(", ")}.`)
+    const excluded = new Set(document.geoRules.filter((rule) => rule.kind === "province" && rule.effect === "exclude").map((rule) => rule.provinceCode))
+    if (document.geoRules.some((rule) => rule.kind !== "province" && rule.effect === "include" && excluded.has(rule.provinceCode))) {
+      warning("EXCEPTION_IN_EXCLUDED_PROVINCE", "Hay excepciones dentro de provincias excluidas: la exclusión gana y esos destinos no se cotizan.")
+    }
   }
 
   // Tarifas

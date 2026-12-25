@@ -6,7 +6,9 @@ import {
   type ProductLogisticsField,
 } from "@/lib/shipping/logistics-validation"
 import type { SaveSimulationResponse } from "./api-types"
+import { reviewDestination } from "./destination-review"
 import { quoteCorreoSimulation } from "./engine"
+import { EXCLUSION_CONFIRMATION, liftedExclusions } from "./exclusions"
 import { mapSimulation, simulationSnapshot, type SimulationDbRow } from "./history"
 import { parseTariffDocument, TariffValidationError } from "./validation"
 import type { ObservationRequest, QuoteRequest, SimItemRequest } from "./request"
@@ -18,6 +20,7 @@ import type {
   QuoteInput,
   QuoteResult,
   SimItemInput,
+  TariffDocument,
   TariffVersionRow,
 } from "./types"
 
@@ -80,6 +83,20 @@ const DB_ERRORS: Array<{ match: RegExp; status: number; message: string }> = [
   { match: /CORREO_SIM_INVALID_OBSERVATION_DATE/, status: 422, message: "La fecha de la cotización observada es inválida." },
   { match: /CORREO_SIM_ONLY_QUOTED|correo_sim_.*_check|CORREO_SIM_INVALID/, status: 422, message: "Los datos no cumplen las restricciones del simulador." },
 ]
+
+/**
+ * Levantar una exclusión se confirma por nombre: `confirmed` trae los ids que el
+ * administrador vio en el resumen. Si falta alguno no se guarda nada y se
+ * devuelve la lista. No es 409: el borrador no está desactualizado.
+ */
+export function exclusionGuard(before: TariffDocument, after: TariffDocument, confirmed: readonly string[]): Response | null {
+  const exclusions = liftedExclusions(before, after)
+  if (exclusions.every(({ id }) => confirmed.includes(id))) return null
+  return Response.json({
+    error: `No se aplicó el cambio: vuelve a habilitar destinos excluidos (${exclusions.map(({ label }) => label).join(", ")}). Hay que confirmarlo.`,
+    code: EXCLUSION_CONFIRMATION, exclusions,
+  }, { status: 422, headers: NO_STORE })
+}
 
 export function databaseErrorResponse(error: DatabaseError | null | undefined, context: string) {
   const message = error?.message ?? ""
@@ -186,6 +203,36 @@ export async function loadTariff(admin: SupabaseAdmin, id: string): Promise<Tari
   const { data, error } = await admin.from("correo_sim_tariff_versions").select(TARIFF_COLUMNS).eq("id", id).maybeSingle()
   if (error) throw new Error("CORREO_SIM_TARIFF_UNAVAILABLE")
   return data ? mapTariffRow(data as TariffDbRow) : null
+}
+
+/**
+ * La tarifa cuyas exclusiones hay que respetar al elegir otra: la vigente o, si
+ * no hay, la última que lo fue. Quedarse «Sin tarifa vigente» no las levanta.
+ * Sale de la auditoría, que la base escribe en la misma transacción que cada
+ * cambio: vale para cualquier sesión o administrador. Si no se puede leer, o le
+ * faltan cambios, falla: nunca se supone que no había nada excluido.
+ */
+export async function loadProtectedTariff(admin: SupabaseAdmin, { activeTariffVersionId, rowVersion }: Pick<CorreoSimSettingsRow, "activeTariffVersionId" | "rowVersion">): Promise<TariffVersionRow | null> {
+  let id: unknown = activeTariffVersionId
+  if (!id) {
+    const [{ data, error }, changes] = await Promise.all([
+      admin.from("audit_logs").select("last:before_data->>active_tariff_version_id")
+        .eq("table_name", "correo_sim_settings").eq("record_id", "1").not("before_data->>active_tariff_version_id", "is", null)
+        .order("id", { ascending: false }).limit(1),
+      admin.from("audit_logs").select("id", { count: "exact", head: true }).eq("table_name", "correo_sim_settings").eq("record_id", "1"),
+    ])
+    if (error || changes.error || changes.count === null) throw new Error("CORREO_SIM_LAST_TARIFF_UNAVAILABLE")
+    // La configuración nace en la versión 1 y cada cambio suma una versión y una fila: si hay menos, se perdió historial.
+    if (changes.count < rowVersion - 1) {
+      console.error("CORREO_SIM_HISTORY_INCOMPLETE", { changes: changes.count, rowVersion })
+      throw new Error("CORREO_SIM_HISTORY_INCOMPLETE")
+    }
+    if (data.length === 0) return null
+    id = data[0].last
+  }
+  const tariff = typeof id === "string" ? await loadTariff(admin, id) : null
+  if (!tariff) throw new Error("CORREO_SIM_LAST_TARIFF_UNAVAILABLE")
+  return tariff
 }
 
 export async function loadTariffs(admin: SupabaseAdmin): Promise<TariffVersionRow[]> {
@@ -392,7 +439,10 @@ export async function runServerQuote(admin: SupabaseAdmin, request: QuoteRequest
     policy: request.policy,
     quoteDate,
   }
-  return { ok: true, tariff, input, result: quoteCorreoSimulation(tariff, input), quoteDate }
+  const review = await reviewDestination(tariff.document, request.destination)
+  const result = quoteCorreoSimulation(tariff, input)
+  if (review.blocked) return { ok: true, tariff, input, quoteDate, result: { ...result, status: "invalid_input", price: null, profitability: null, eta: null, rateRuleId: null, errors: [{ code: "PROVINCE_POSTAL_MISMATCH", message: review.blocked }] } }
+  return { ok: true, tariff, input, quoteDate, result: review.warning ? { ...result, warnings: [...result.warnings, { code: "DESTINATION_UNCHECKED", message: review.warning }] } : result }
 }
 
 /** Simulación guardada con su snapshot completo (para reproducir o comparar). */

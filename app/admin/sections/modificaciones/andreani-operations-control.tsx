@@ -20,7 +20,7 @@ export function pendingOrdersText(count: number | null) {
  * Suspensión excepcional de la creación de envíos Andreani. Es independiente
  * de la venta: dejar de vender no frena los pedidos ya confirmados; esto sí.
  */
-export function AndreaniOperationsControl() {
+export function AndreaniOperationsControl({ onChanged }: { onChanged?: () => void }) {
   const [status, setStatus] = useState<OperationsStatus | null>(null)
   const [confirming, setConfirming] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -44,6 +44,7 @@ export function AndreaniOperationsControl() {
     try {
       setStatus(await adminJson<OperationsStatus>(OPERATIONS_API, { method: "PATCH", body: JSON.stringify({ suspended: !status.suspended }) }))
       setConfirming(false)
+      onChanged?.()
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : "No se pudo guardar el cambio.")
     } finally {

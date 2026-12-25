@@ -1,8 +1,12 @@
-import { parseUuid } from "@/lib/correo-argentino/simulator/request"
+import { parseConfirmedExclusions, parseUuid } from "@/lib/correo-argentino/simulator/request"
 import {
   authorizeCorreoSimulator,
   badRequest,
   databaseErrorResponse,
+  exclusionGuard,
+  loadProtectedTariff,
+  loadSettings,
+  loadTariff,
   NO_STORE,
   readJsonBody,
 } from "@/lib/correo-argentino/simulator/server"
@@ -30,6 +34,7 @@ export async function PUT(request: Request) {
   let mode: string
   let expectedRowVersion: number
   let activeTariffVersionId: string | null
+  let confirmedExclusions: string[]
   try {
     const body = await readJsonBody(request)
     if (typeof body !== "object" || body === null || Array.isArray(body)) throw new TariffValidationError("body", "debe ser un objeto")
@@ -43,12 +48,27 @@ export async function PUT(request: Request) {
     }
     expectedRowVersion = source.expectedRowVersion as number
     activeTariffVersionId = source.activeTariffVersionId == null ? null : parseUuid(source.activeTariffVersionId, "activeTariffVersionId")
+    confirmedExclusions = parseConfirmedExclusions(source.confirmedExclusions)
   } catch (error) {
     return badRequest(error) ?? Response.json({ error: "Solicitud inválida." }, { status: 400, headers: NO_STORE })
   }
 
   if (!(CORREO_SIM_ENABLED_MODES as readonly string[]).includes(mode)) {
     return Response.json({ error: "Los modos Manual y API están bloqueados en esta etapa." }, { status: 403, headers: NO_STORE })
+  }
+
+  try {
+    const current = await loadSettings(auth.admin)
+    // Con otra versión no hay nada que comparar. Si cambia después de esta lectura, la rechaza la base.
+    if (current.rowVersion !== expectedRowVersion) return databaseErrorResponse({ message: "CORREO_SIM_VERSION_CONFLICT" }, "settings")
+    // Cambiar la tarifa vigente también puede volver a habilitar lo excluido, aunque en el medio no haya habido ninguna.
+    if (activeTariffVersionId && current.activeTariffVersionId !== activeTariffVersionId) {
+      const [before, after] = await Promise.all([loadProtectedTariff(auth.admin, current), loadTariff(auth.admin, activeTariffVersionId)])
+      const lifted = before && after ? exclusionGuard(before.document, after.document, confirmedExclusions) : null
+      if (lifted) return lifted
+    }
+  } catch {
+    return Response.json({ error: "No se pudo leer la configuración del simulador. No se guardó nada." }, { status: 500, headers: NO_STORE })
   }
 
   const { data, error } = await auth.admin.rpc("correo_sim_update_settings", {

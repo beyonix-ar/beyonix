@@ -63,6 +63,7 @@ const request = (method: string, body?: unknown, auth = true) => new Request("ht
 const admin = () => import("../../../app/api/admin/logistics/carriers/route.ts")
 const preview = () => import("../../../app/api/admin/logistics/carriers/preview/route.ts")
 const PREVIEW = {
+  mode: "experimental",
   items: [{ productId: 24, variantId: null, quantity: 1 }], destination: { provincia: "Santa Fe", localidad: "Rosario", cpDestino: "2000" },
   carriers: { beyonix: true, correo_argentino: false, andreani: false }, now: "2027-02-01T13:59", accreditedAt: null, payment: "transferencia", rules: DEFAULT_CARRIER_RULES, schedule: DEFAULT_LOCAL_SCHEDULE,
 }
@@ -83,7 +84,7 @@ test("panel sin migración: valores iniciales, banderas apagadas y guardado expl
     assert.deepEqual(data.flags, { multicarrier: false, checkoutSelector: false, announcementBar: false })
     assert.deepEqual([data.carriers.rowVersion, data.schedule.document, data.announcements.document.enabled], [null, DEFAULT_LOCAL_SCHEDULE, false])
     assert.ok(calls.every((call) => call.method === "GET"))
-    const saved = await PUT(request("PUT", { section: "carriers", rowVersion: 1, document: DEFAULT_CARRIER_RULES }))
+    const saved = await PUT(request("PUT", { section: "carriers", carrier: "andreani", rowVersion: 1, document: DEFAULT_CARRIER_RULES.andreani }))
     assert.equal(saved.status, 503)
     assert.match((await saved.json() as { error: string }).error, /migración/)
   })
@@ -96,12 +97,12 @@ test("guardar: valida, controla la versión y usa el actor autenticado", async (
     assert.equal((await PUT(request("PUT", { section: "announcements", rowVersion: 4, document: { ...DEFAULT_ANNOUNCEMENT_BAR, items: [{ id: "a", kind: "custom", text: "Envío gratis a todo el país desde {{envio_gratis_local}}", reviewedText: null, href: null, enabled: true, startsAt: null, endsAt: null }] } }))).status, 400)
     assert.equal((await PUT(request("PUT", { section: "site_settings", rowVersion: 4, document: {} }))).status, 400)
     assert.equal(calls.filter((call) => call.path.startsWith("rpc")).length, 0)
-    const ok = await PUT(request("PUT", { section: "carriers", rowVersion: 4, document: DEFAULT_CARRIER_RULES }))
+    const ok = await PUT(request("PUT", { section: "carriers", carrier: "andreani", rowVersion: 4, document: { home: true, branch: false } }))
     assert.equal((await ok.json() as { rowVersion: number }).rowVersion, 5)
-    assert.deepEqual(calls.at(-1)!.body, { p_actor_id: ADMIN, p_section: "carriers", p_expected_row_version: 4, p_document: DEFAULT_CARRIER_RULES })
+    assert.deepEqual(calls.at(-1)!.body, { p_actor_id: ADMIN, p_section: "carriers", p_expected_row_version: 4, p_document: { ...DEFAULT_CARRIER_RULES, andreani: { home: true, branch: false } } })
   })
   await withBackend({ table: "ok", rpc: () => Response.json({ code: "P0001", message: "STOREFRONT_LOGISTICS_VERSION_CONFLICT" }, { status: 400 }) }, async () => {
-    assert.equal((await PUT(request("PUT", { section: "carriers", rowVersion: 3, document: DEFAULT_CARRIER_RULES }))).status, 409)
+    assert.equal((await PUT(request("PUT", { section: "carriers", carrier: "andreani", rowVersion: 3, document: { home: true, branch: false } }))).status, 409)
   })
 })
 
@@ -124,18 +125,12 @@ test("vista previa: 13:59 y 14:00, CP no habilitado, pago pendiente y acreditado
   })
 })
 
-test("interruptores de venta: con la bandera apagada el servidor los rechaza; encendida cambia sólo enabled", async () => {
+test("interruptores de venta: funcionan con las banderas apagadas o encendidas y cambian sólo enabled", async () => {
   const { PATCH } = await admin()
   const off = { carrier: "beyonix", enabled: false }
-  await withBackend({}, async (calls) => {
-    const refused = await PATCH(request("PATCH", off))
-    assert.equal(refused.status, 409)
-    assert.equal((await refused.json() as { code: string }).code, "PREVIEW_ONLY")
-    assert.equal(calls.some((call) => call.method !== "GET"), false)
-  })
   const flags = ["BEYONIX_MULTICARRIER_ENABLED"]
   await withBackend({ flags, role: "operador" }, async () => { assert.equal((await PATCH(request("PATCH", off))).status, 403) })
-  await withBackend({ flags }, async (calls) => {
+  for (const active of [[], flags]) await withBackend({ flags: active }, async (calls) => {
     for (const bad of [{ carrier: "correo_argentino", enabled: true }, { carrier: "andreani" }, { ...off, customerPrice: 1 }, { ...off, enabled: "no" }]) assert.equal((await PATCH(request("PATCH", bad))).status, 400)
     assert.equal((await PATCH(request("PATCH", off))).status, 200)
     const writes = calls.filter((call) => call.method !== "GET")

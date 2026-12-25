@@ -6,25 +6,25 @@ import { ArrowDown, ArrowUp, Pencil, Plus, RotateCcw, Trash2 } from "lucide-reac
 import { AdminBadge, AdminButton, AdminModal, AdminSection, AdminSelect } from "@/app/admin/components/admin-controls"
 import { AnnouncementBarView } from "@/components/announcement-bar"
 import {
-  ANNOUNCEMENT_MAX_ITEMS, ANNOUNCEMENT_MAX_LENGTH, ANNOUNCEMENT_SEPARATORS, ANNOUNCEMENT_SPEEDS, announcementTextProblem, AUTO_ANNOUNCEMENTS, DEFAULT_ANNOUNCEMENT_BAR, localFacts, resolveAnnouncements,
-  type Announcement, type AnnouncementBarConfig, type AnnouncementSeparator, type AnnouncementSpeed, type CommercialFacts,
+  ANNOUNCEMENT_MAX_ITEMS, ANNOUNCEMENT_MAX_LENGTH, ANNOUNCEMENT_SEPARATORS, ANNOUNCEMENT_SPEEDS, announcementTextProblem, AUTO_ANNOUNCEMENTS, DEFAULT_ANNOUNCEMENT_BAR, resolveAnnouncements,
+  type Announcement, type AnnouncementBarConfig, type AnnouncementSeparator, type AnnouncementSpeed,
 } from "@/lib/announcements/announcement-bar"
+import { commercialFacts } from "@/lib/announcements/commercial-facts"
 import { isInternalDestination } from "@/lib/banners/site-banners"
 import { toLocalClock, type LocalDeliverySchedule } from "@/lib/shipping/local-delivery-schedule"
 import type { CarriersOverview } from "@/lib/shipping/multicarrier/admin-types"
 import type { CarrierRules } from "@/lib/shipping/multicarrier/modalities"
-import { Field, Input, SaveBar, Switch, type Editor } from "./carriers-ui"
+import { ConfigChip } from "@/app/admin/sections/modificaciones/config-ui"
+import type { BarStatus } from "@/lib/shipping/multicarrier/store-status"
+import { Field, Input, SaveBar, Switch } from "./carriers-ui"
+import { useChangeConfirm } from "./change-confirm"
+import type { Editor } from "./use-logistics-document"
 
 type CustomAnnouncement = Extract<Announcement, { kind: "custom" }>
 
-/** Mismas condiciones que usa la tienda, con el borrador de esta pantalla. */
-function draftFacts(overview: CarriersOverview, rules: CarrierRules, schedule: LocalDeliverySchedule, now: Date): CommercialFacts {
-  const { local, national, facts } = overview
-  return {
-    local: localFacts(local, schedule, now),
-    national: facts.andreaniEnabled && (rules.andreani.home || rules.andreani.branch) && national.active && national.shippingBonusMax > 0 ? { bonusFrom: national.freeShippingMinAmount, bonusCap: national.shippingBonusMax } : null,
-  }
-}
+const BAR_TONES: Record<BarStatus, "success" | "neutral" | "warning" | "danger"> = { visible: "success", empty: "neutral", blocked: "warning", off: "neutral", error: "danger" }
+const BAR_LABELS: Record<BarStatus, string> = { visible: "Visible", empty: "Sin anuncios", blocked: "Pendiente", off: "Apagada", error: "Con problemas" }
+const onOff = (enabled: boolean) => (enabled ? "Encendida" : "Apagada")
 
 export function AnnouncementsTab({ overview, editor, error, rules, schedule }: { overview: CarriersOverview; editor: Editor<AnnouncementBarConfig>; error: string | null; rules: CarrierRules; schedule: LocalDeliverySchedule }) {
   const { draft, change } = editor
@@ -32,8 +32,20 @@ export function AnnouncementsTab({ overview, editor, error, rules, schedule }: {
   const [deleting, setDeleting] = useState<CustomAnnouncement | null>(null)
   const [resetting, setResetting] = useState(false)
   const [mobile, setMobile] = useState(false)
+  const [confirmDialog, confirmChange] = useChangeConfirm()
   const now = new Date(overview.serverNow)
-  const facts = draftFacts(overview, rules, schedule, now)
+  // Mismas condiciones que usa la tienda, con el borrador de este panel.
+  const facts = commercialFacts({ shipping: overview.shipping, andreaniEnabled: overview.andreani.enabled, local: overview.local, schedule, rules }, now)
+  const { bar } = overview.store
+  // Encender o apagar la barra se confirma; el resto se guarda directo.
+  const toggled = draft.enabled !== editor.saved.document.enabled
+  const save = () => (toggled ? confirmChange({
+    title: draft.enabled ? "Encender la barra de anuncios" : "Apagar la barra de anuncios",
+    changes: [{ label: "Barra en el Home", before: onOff(!draft.enabled), after: onOff(draft.enabled) }],
+    consequence: draft.enabled ? "Se muestran los anuncios activos que tengan condiciones vigentes." : "Deja de mostrarse. Los anuncios se conservan.",
+    live: overview.flags.announcementBar, confirmLabel: draft.enabled ? "Encender" : "Apagar",
+    action: async () => { await editor.save() },
+  }) : void editor.save())
   const resolved = resolveAnnouncements(draft, facts, toLocalClock(now))
   const visible = new Map(resolved.visible.map((item) => [item.id, item]))
   const hidden = new Map(resolved.hidden.map((item) => [item.id, item.reason]))
@@ -48,7 +60,9 @@ export function AnnouncementsTab({ overview, editor, error, rules, schedule }: {
 
   return (
     <>
-      <SaveBar editor={editor} error={error} />
+      {confirmDialog}
+      <p className="flex flex-wrap items-center gap-2 text-sm font-semibold text-white" data-bar-status={bar.status}><ConfigChip tone={BAR_TONES[bar.status]}>{BAR_LABELS[bar.status]}</ConfigChip><span>{bar.text}</span></p>
+      <SaveBar editor={editor} error={error} onSave={save} />
       <AdminSection title="Vista previa" description={resolved.visible.length ? "Con la configuración y la hora actuales." : "Ahora no hay anuncios válidos: la barra no ocupa lugar."} actions={<div className="flex gap-2"><AdminButton size="sm" variant={mobile ? "ghost" : "primary"} aria-pressed={!mobile} onClick={() => setMobile(false)}>Escritorio</AdminButton><AdminButton size="sm" variant={mobile ? "primary" : "ghost"} aria-pressed={mobile} onClick={() => setMobile(true)}>Celular</AdminButton></div>}>
         {resolved.visible.length ? <div data-announcement-preview={mobile ? "mobile" : "desktop"} className={mobile ? "mx-auto w-full max-w-[390px]" : "w-full"}><AnnouncementBarView key={`${mobile}-${draft.speed}`} bar={{ items: resolved.visible, speed: draft.speed, separator: draft.separator, coverage: facts.local && { postalCodes: overview.local.postalCodes, price: overview.local.customerPrice, freeThreshold: overview.local.freeThreshold, deliveryText: facts.local.deliveryText } }} /></div> : null}
       </AdminSection>

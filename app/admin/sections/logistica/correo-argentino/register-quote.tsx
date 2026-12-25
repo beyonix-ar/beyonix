@@ -5,12 +5,13 @@ import { ReceiptText } from "lucide-react"
 
 import { AdminButton, AdminInfoBlock, AdminModal, AdminSelect } from "@/app/admin/components/admin-controls"
 import type { EvidenceResponse, OverviewResponse } from "@/lib/correo-argentino/simulator/api-types"
+import { costOutcome } from "@/lib/correo-argentino/simulator/cost-metrics"
 import { formatDeviation } from "@/lib/correo-argentino/simulator/calibration"
 import { secureRandomUuid } from "@/lib/correo-argentino/simulator/ids"
 import { CORREO_ARGENTINO_PROVINCE_CODES } from "@/lib/correo-argentino/provinces"
 import { CORREO_SIM_DELIVERY_MODE_LABELS, CORREO_SIM_DELIVERY_MODES, CORREO_SIM_SERVICE_LABELS, CORREO_SIM_SERVICES } from "@/lib/correo-argentino/simulator/types"
 import { normalizePostalCode } from "@/lib/correo-argentino/simulator/zones"
-import { adminJson, decimalInput, errorMessage, formatCents, formatDate, formatKg, formatNumber, formatSignedCents, parseDecimal, parseInteger, pesosToCents, SIM_API } from "./correo-sim-client"
+import { adminJson, decimalInput, errorMessage, formatBp, formatCents, formatDate, formatKg, formatNumber, formatSignedCents, parseDecimal, parseInteger, pesosToCents, SIM_API } from "./correo-sim-client"
 import { Field, Labeled } from "./packing/packing-dialogs"
 import { KeyValue } from "./sim-ui"
 
@@ -24,6 +25,7 @@ export interface QuoteScenario {
   dims: readonly number[] | null
   weightG: number | null
   contentValueCents?: number | null
+  locality?: string | null
 }
 
 const PROVINCES = Object.entries(CORREO_ARGENTINO_PROVINCE_CODES)
@@ -42,7 +44,7 @@ export function RegisterQuoteButton({ overview, scenario, disabled = false, onSa
 function RegisterQuoteDialog({ overview, scenario, onSaved, onClose }: { overview: OverviewResponse; scenario: QuoteScenario; onSaved: () => Promise<void>; onClose: () => void }) {
   // El formulario parte del envío que estaba en pantalla al abrir y no cambia si éste se recalcula.
   const [form, setForm] = useState({
-    amount: "", observedOn: overview.today, content: pesosInput(scenario.contentValueCents), notes: "",
+    amount: "", observedOn: overview.today, content: pesosInput(scenario.contentValueCents), notes: "", locality: scenario.locality ?? "", orderRef: "", charged: "", bonus: "",
     postalCode: scenario.postalCode, provinceCode: scenario.provinceCode, service: scenario.service, deliveryMode: scenario.deliveryMode,
     length: decimalInput(scenario.dims?.[0]), width: decimalInput(scenario.dims?.[1]), height: decimalInput(scenario.dims?.[2]), weight: scenario.weightG ? String(scenario.weightG) : "",
   })
@@ -60,10 +62,15 @@ function RegisterQuoteDialog({ overview, scenario, onSaved, onClose }: { overvie
   const content = form.content.trim() ? pesosToCents(form.content) : null
   const packageReady = Boolean(postal && form.provinceCode && weightG && dims.every((side) => side != null))
   const contentOk = !form.content.trim() || content != null
+  const charged = form.charged.trim() ? pesosToCents(form.charged) : null
+  const bonus = form.bonus.trim() ? pesosToCents(form.bonus) : null
+  const costOk = (!form.charged.trim() || charged != null) && (!form.bonus.trim() || bonus != null)
+  const orderRef = form.orderRef.trim() || null
   const [startedComplete] = useState(packageReady)
-  const key = packageReady && amount && amount > 0 && contentOk && /^\d{4}-\d{2}-\d{2}$/.test(form.observedOn) ? JSON.stringify({
-    service: form.service, deliveryMode: form.deliveryMode, postalCode: postal!.postalCode, provinceCode: form.provinceCode, locality: null, dims, weightG,
+  const key = packageReady && amount && amount > 0 && contentOk && costOk && /^\d{4}-\d{2}-\d{2}$/.test(form.observedOn) ? JSON.stringify({
+    service: form.service, deliveryMode: form.deliveryMode, postalCode: postal!.postalCode, provinceCode: form.provinceCode, locality: form.locality.trim() || null, dims, weightG,
     contentValueCents: content, observedCents: amount, observedOn: form.observedOn, source: "MiCorreo", notes: form.notes.trim() || null,
+    ...(orderRef || charged != null || bonus != null ? { cost: { orderRef, chargedCents: charged, bonusCents: bonus } } : {}),
   }) : null
 
   const send = async (body: string, save: boolean, signal?: AbortSignal) => {
@@ -99,6 +106,8 @@ function RegisterQuoteDialog({ overview, scenario, onSaved, onClose }: { overvie
   }
 
   const comparison = compared && compared.key === key ? compared.data.comparison : null
+  const cost = compared && compared.key === key ? compared.data.cost : null
+  const outcome = comparison && amount ? costOutcome({ estimatedCents: comparison.estimatedCents, observedCents: amount, cost: cost ?? undefined }) : null
   const message = error && error.key === key ? error.message : ""
   return (
     <AdminModal open wide title={saved ? "Cotización registrada" : "Registrar cotización de MiCorreo"} description={saved ? undefined : "Escribí el importe que te dio MiCorreo para este mismo envío."} onClose={onClose}
@@ -119,13 +128,22 @@ function RegisterQuoteDialog({ overview, scenario, onSaved, onClose }: { overvie
             <div className="mt-3 grid grid-cols-2 gap-3 md:grid-cols-4">
               <Field label="Código postal" inputMode="text" value={form.postalCode} invalid={form.postalCode.trim() !== "" && !postal} onChange={set("postalCode")} />
               <Labeled label="Provincia"><AdminSelect title="Provincia de la cotización" searchable value={form.provinceCode} onChange={set("provinceCode")}><option value="">Elegir…</option>{PROVINCES.map(([code, name]) => <option key={code} value={code}>{name}</option>)}</AdminSelect></Labeled>
+              <Field label="Localidad" inputMode="text" value={form.locality} placeholder="Opcional" onChange={set("locality")} />
               <Labeled label="Servicio"><AdminSelect title="Servicio de la cotización" value={form.service} onChange={set("service")}>{CORREO_SIM_SERVICES.map((value) => <option key={value} value={value}>{CORREO_SIM_SERVICE_LABELS[value]}</option>)}</AdminSelect></Labeled>
               <Labeled label="Entrega"><AdminSelect title="Entrega de la cotización" value={form.deliveryMode} onChange={set("deliveryMode")}>{CORREO_SIM_DELIVERY_MODES.map((value) => <option key={value} value={value}>{CORREO_SIM_DELIVERY_MODE_LABELS[value]}</option>)}</AdminSelect></Labeled>
               <Field label="Largo (cm)" value={form.length} onChange={set("length")} />
               <Field label="Ancho (cm)" value={form.width} onChange={set("width")} />
               <Field label="Alto (cm)" value={form.height} onChange={set("height")} />
               <Field label="Peso (g)" inputMode="numeric" value={form.weight} onChange={set("weight")} />
-              <div className="col-span-2 md:col-span-4"><Field label="Notas" inputMode="text" value={form.notes} onChange={set("notes")} /></div>
+            </div>
+          </details>
+          <details data-quote-cost>
+            <summary className="cursor-pointer text-sm font-bold text-white/80 hover:text-sky-300">Pedido, cobro y notas (opcional)</summary>
+            <div className="mt-3 grid gap-3 sm:grid-cols-3">
+              <Field label="Pedido" inputMode="text" value={form.orderRef} placeholder="Referencia" onChange={(value) => set("orderRef")(value.slice(0, 60))} />
+              <Field label="Cobrado al cliente ($)" value={form.charged} placeholder="0 si fue gratis" invalid={form.charged.trim() !== "" && charged == null} onChange={set("charged")} />
+              <Field label="Bonificado por BEYONIX ($)" value={form.bonus} invalid={form.bonus.trim() !== "" && bonus == null} onChange={set("bonus")} />
+              <div className="sm:col-span-3"><Field label="Notas" inputMode="text" value={form.notes} onChange={set("notes")} /></div>
             </div>
           </details>
         </>}
@@ -137,6 +155,12 @@ function RegisterQuoteDialog({ overview, scenario, onSaved, onClose }: { overvie
               <KeyValue label="Diferencia" value={comparison.differenceCents == null ? "—" : formatSignedCents(comparison.differenceCents)} help={comparison.deviationBp == null ? undefined : formatDeviation(comparison.deviationBp)} />
               <KeyValue label="Peso facturable" value={formatKg(comparison.billableWeightG)} />
             </div>
+            {cost ? <div className="grid grid-cols-2 gap-4 md:grid-cols-4" data-quote-commercial>
+              <KeyValue label="Precio comercial" value={formatCents(cost.commercialCents)} help={cost.markupBp == null ? "Recargo no disponible" : `Con el recargo actual del ${formatBp(cost.markupBp)}`} />
+              <KeyValue label="Peso volumétrico" value={formatKg(cost.volumetricWeightG)} />
+              <KeyValue label="Cobro menos costo real" value={outcome?.customerDifferenceCents == null ? "—" : formatSignedCents(outcome.customerDifferenceCents)} help={outcome?.customerDifferenceCents == null ? "Falta lo cobrado" : undefined} />
+              <KeyValue label="Bonificación" value={formatCents(outcome?.bonusCents)} help="Decisión comercial, no error de tarifa" />
+            </div> : null}
             <AdminInfoBlock tone={comparison.cause.code === "exact" ? "success" : "warning"}>{comparison.cause.message}</AdminInfoBlock>
             {comparison.compatible.length > 0 && comparison.cause.code !== "exact" ? <p className="text-sm text-white/75">Compatible con: {comparison.compatible.map((item) => `${item.zoneName}, ${formatKg(item.minWeightG)} a ${formatKg(item.maxWeightG)}`).join("; ")}.</p> : null}
           </div>

@@ -296,7 +296,7 @@ interface CheckoutOrderShippingParams {
   productsTotal: number
   customerCreditApplied?: boolean
   settings: ShippingBonusSettings
-  /** Recargo logístico vigente (Admin → Configuración → Cotización de envíos). */
+  /** Recargo logístico vigente (Admin → Logística → Transportistas → Precios y promociones). */
   markupPercent: number
   /** Envío BEYONIX leído fresco; obligatorio cuando el cliente eligió esa modalidad. */
   localDelivery?: LocalDeliverySettings | null

@@ -42,7 +42,7 @@ export interface LocalDeliverySchedule {
 const slot = (enabled: boolean, from: string, to: string): DeliverySlot => ({ enabled, from, to })
 const day = (morning: boolean, afternoon: boolean): DeliveryDay => ({ morning: slot(morning, "09:00", "13:00"), afternoon: slot(afternoon, "14:00", "19:00") })
 
-/** Inicial: sin mañanas de miércoles y sábado; domingo sin reparto hasta que Admin lo confirme. */
+/** Inicial y recomendado: sin reparto el miércoles a la mañana ni los fines de semana. Lo guardado siempre manda. */
 export const DEFAULT_LOCAL_SCHEDULE: LocalDeliverySchedule = {
   schemaVersion: 1,
   minBusinessDays: 1,
@@ -50,10 +50,31 @@ export const DEFAULT_LOCAL_SCHEDULE: LocalDeliverySchedule = {
   cutoff: "14:00",
   sameDayEnabled: true,
   businessDays: [1, 2, 3, 4, 5],
-  week: [day(false, false), day(true, true), day(true, true), day(false, true), day(true, true), day(true, true), day(false, true)],
+  week: [day(false, false), day(true, true), day(true, true), day(false, true), day(true, true), day(true, true), day(false, false)],
   suspension: null,
   exceptions: [],
 }
+
+const slotText = (day: DeliveryDay) => [day.morning, day.afternoon].filter((item) => item.enabled).map((item) => `${item.from} a ${item.to}`).join(" y ") || "Sin reparto"
+const dayNames = (days: readonly number[]) => [1, 2, 3, 4, 5, 6, 0].filter((index) => days.includes(index)).map((index) => WEEKDAY_LABELS[index]).join(", ") || "Ninguno"
+
+export interface ScheduleChange { label: string; before: string; after: string }
+
+/** Diferencias entre dos calendarios, en palabras. */
+export function scheduleChanges(before: LocalDeliverySchedule, after: LocalDeliverySchedule): ScheduleChange[] {
+  const rows: Array<[string, string, string]> = [
+    ["Plazo", formatBusinessDays(before), formatBusinessDays(after)],
+    ["Entrega en el día", before.sameDayEnabled ? `Sí, antes de las ${before.cutoff}` : "No", after.sameDayEnabled ? `Sí, antes de las ${after.cutoff}` : "No"],
+    ["Días hábiles", dayNames(before.businessDays), dayNames(after.businessDays)],
+    ...[1, 2, 3, 4, 5, 6, 0].map((index): [string, string, string] => [WEEKDAY_LABELS[index], slotText(before.week[index]), slotText(after.week[index])]),
+    ["Suspensión", ...[before, after].map(({ suspension }) => (suspension ? `Desde el ${suspension.from.split("-").reverse().join("/")}${suspension.until ? ` hasta el ${suspension.until.split("-").reverse().join("/")}` : ", sin fecha de regreso"}` : "No")) as [string, string]],
+    ["Fechas especiales", String(before.exceptions.length), String(after.exceptions.length)],
+  ]
+  return rows.filter(([, left, right]) => left !== right).map(([label, left, right]) => ({ label, before: left, after: right }))
+}
+
+/** Semana, plazo y hora límite recomendados; conserva fechas especiales y suspensión. */
+export const withRecommendedSchedule = (current: LocalDeliverySchedule): LocalDeliverySchedule => ({ ...DEFAULT_LOCAL_SCHEDULE, suspension: current.suspension, exceptions: current.exceptions })
 
 // ── Validación ───────────────────────────────────────────────────────────────
 

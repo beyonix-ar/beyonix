@@ -1,9 +1,10 @@
 "use client"
 
-import { Bike, Boxes, Percent, Plus, Truck, Wallet, X } from "lucide-react"
+import { Bike, Boxes, Gift, Percent, Plus, Wallet, X } from "lucide-react"
 import { useState } from "react"
 
-import type { ShippingBonusSettings } from "@/lib/store-config"
+import { calculateCustomerShippingCost, type ShippingBonusSettings } from "@/lib/store-config"
+import { usePendingSource } from "../logistica/correo-argentino/pending-changes"
 import type {
   CustomerCreditPaymentSettings,
   PricingSettings,
@@ -53,6 +54,14 @@ export interface ConfigSectionProps<T> {
   saving: boolean
   feedback: ConfigFeedback | null
   onSave: (value: T) => void
+}
+
+/** Bloque que sólo se guarda si nadie lo cambió desde que se leyó. */
+export interface VersionedSectionProps<T> extends Omit<ConfigSectionProps<T>, "onSave"> {
+  /** Versión de `saved`; undefined si el servidor no la informa. */
+  version: string | null | undefined
+  /** Recibe la versión sobre la que se editó: el servidor rechaza el guardado si ya no es la vigente. */
+  onSave: (value: T, version: string | null | undefined) => void
 }
 
 const iconClassName = "size-3.5"
@@ -201,14 +210,25 @@ export function StockSection({ saved, disabled, saving, feedback, onSave }: Conf
 // Envíos
 // ─────────────────────────────────────────────────────────────
 
-export function ShippingSection({ saved, disabled, saving, feedback, onSave }: ConfigSectionProps<ShippingBonusSettings>) {
+/** Tres compras de ejemplo sobre las condiciones que se están viendo. */
+function bonusExamples(settings: ShippingBonusSettings) {
+  const { freeShippingMinAmount: min, shippingBonusMax: max } = settings
+  const covered = max > 0 ? Math.max(10, Math.round((max * 0.8) / 10) * 10) : 20_000, over = max + 5_000
+  const above = Math.round((min * 1.2) / 1_000) * 1_000 || min + 1_000, below = Math.floor((min * 0.5) / 1_000) * 1_000
+  return [[above, covered], [above, over], ...(below > 0 ? [[below, covered]] : [])].map(([purchase, shipping]) => {
+    const pays = calculateCustomerShippingCost(purchase, shipping, settings)
+    return { purchase, shipping, pays, label: pays === 0 ? "Gratuito" : pays < shipping ? "Parcialmente bonificado" : "Sin bonificación" }
+  })
+}
+
+export function ShippingSection({ saved, version, disabled, saving, feedback, onSave }: VersionedSectionProps<ShippingBonusSettings>) {
   const block = useConfigEditing({
     defaultCost: String(saved.defaultShippingCost),
     minAmount: String(saved.freeShippingMinAmount),
     bonusMax: String(saved.shippingBonusMax),
     baseSubsidy: String(saved.logisticsBaseSubsidy),
     mode: saved.freeShippingMode,
-  })
+  }, version)
   const { draft } = block
   const next: ShippingBonusSettings = {
     defaultShippingCost: parseAmount(draft.defaultCost),
@@ -221,11 +241,12 @@ export function ShippingSection({ saved, disabled, saving, feedback, onSave }: C
   const inputsDisabled = disabled || saving
   const active = next.freeShippingMode === "full"
   const { editing } = block
+  usePendingSource("shipping", { label: "Bonificación nacional", dirty: editing && dirty, discard: block.cancel, leaveOnly: true })
 
   return (
     <ConfigSection
-      icon={<Truck className={iconClassName} />}
-      title="Envíos"
+      icon={<Gift className={iconClassName} />}
+      title="Bonificación nacional"
       feedback={feedback}
       data-config-block="shipping"
       data-config-mode={editing ? "edit" : "read"}
@@ -238,7 +259,7 @@ export function ShippingSection({ saved, disabled, saving, feedback, onSave }: C
           onEdit={block.start}
           onCancel={block.cancel}
           canSave={!block.conflict}
-          onSave={() => onSave(next)}
+          onSave={() => onSave(next, block.version)}
         />
       }
     >
@@ -324,6 +345,15 @@ export function ShippingSection({ saved, disabled, saving, feedback, onSave }: C
           )}
         </ConfigValueRow>
       </ConfigValueList>
+
+      <ul className="mt-2 space-y-1 text-12px leading-5 text-white/75" aria-label="Ejemplos con estos valores" data-bonus-examples>
+        {bonusExamples(next).map((example) => (
+          <li key={`${example.purchase}-${example.shipping}`}>
+            Compra de {formatARS(example.purchase)} con envío de {formatARS(example.shipping)}: paga <strong className="text-white">{formatARS(example.pays)}</strong>. <span className="font-semibold">{example.label}.</span>
+          </li>
+        ))}
+      </ul>
+      <p className="mt-1.5 text-12px leading-4 text-white/62">Alcanza a los envíos nacionales. Envío BEYONIX tiene su propio precio y mínimo.</p>
 
       <ConfigDisclosure summary="Ver costo de referencia" className="mt-1.5" data-shipping-reference>
         <ConfigValueList>
@@ -505,8 +535,7 @@ export function CustomerCreditSection({
 // ─────────────────────────────────────────────────────────────
 
 const MARKUP_PREVIEW_PROVIDER_AMOUNT = 10_000
-const MARKUP_HELP =
-  "Porcentaje adicional aplicado a las tarifas de los transportistas externos para cubrir embalaje, traslados, costos operativos e imprevistos."
+const MARKUP_HELP = "Porcentaje adicional para cubrir embalaje, traslados, materiales y otros costos operativos."
 
 /** Mismo cálculo que el servidor (centavos y puntos básicos). null si es inválido. */
 function parseMarkupDraft(value: string): number | null {
@@ -518,8 +547,8 @@ function parseMarkupDraft(value: string): number | null {
   }
 }
 
-export function ShippingQuoteSection({ saved, disabled, saving, feedback, onSave }: ConfigSectionProps<ShippingQuoteSettings>) {
-  const block = useConfigEditing({ markup: String(saved.logisticsMarkupPercent).replace(".", ",") })
+export function ShippingQuoteSection({ saved, version, disabled, saving, feedback, onSave }: VersionedSectionProps<ShippingQuoteSettings>) {
+  const block = useConfigEditing({ markup: String(saved.logisticsMarkupPercent).replace(".", ",") }, version)
   const { draft, editing } = block
   const markupPercent = parseMarkupDraft(draft.markup)
   const invalid = markupPercent === null
@@ -528,11 +557,13 @@ export function ShippingQuoteSection({ saved, disabled, saving, feedback, onSave
   const preview = buildShippingPriceBreakdown(MARKUP_PREVIEW_PROVIDER_AMOUNT, Math.round(shownPercent * 100))
   const dirty = !invalid && markupPercent !== saved.logisticsMarkupPercent
   const inputsDisabled = disabled || saving
+  usePendingSource("shipping-quote", { label: "Recargo logístico", dirty: editing && (dirty || invalid), discard: block.cancel, leaveOnly: true })
 
   return (
     <ConfigSection
-      icon={<Truck className={iconClassName} />}
-      title="Cotización de envíos"
+      icon={<Percent className={iconClassName} />}
+      title="Recargo logístico"
+      summary={<ConfigChip tone={saved.logisticsMarkupPercent > 0 ? "success" : "neutral"} data-markup-state={saved.logisticsMarkupPercent > 0 ? "active" : "inactive"}>{saved.logisticsMarkupPercent > 0 ? "Activo" : "Sin recargo"}</ConfigChip>}
       feedback={feedback}
       data-config-block="shipping-quote"
       data-config-mode={editing ? "edit" : "read"}
@@ -545,7 +576,7 @@ export function ShippingQuoteSection({ saved, disabled, saving, feedback, onSave
           canSave={!invalid && !block.conflict}
           onEdit={block.start}
           onCancel={block.cancel}
-          onSave={() => markupPercent !== null && onSave({ logisticsMarkupPercent: markupPercent })}
+          onSave={() => markupPercent !== null && onSave({ logisticsMarkupPercent: markupPercent }, block.version)}
         />
       }
     >
@@ -568,6 +599,7 @@ export function ShippingQuoteSection({ saved, disabled, saving, feedback, onSave
             formatPercent(saved.logisticsMarkupPercent)
           )}
         </ConfigValueRow>
+        <ConfigValueRow label="Se aplica a" data-markup-carriers>Andreani y Correo Argentino</ConfigValueRow>
         <ConfigValueRow label="Ejemplo" data-shipping-quote-example>
           {formatARS(MARKUP_PREVIEW_PROVIDER_AMOUNT)} → {formatARS(preview.logisticsCents / 100)}
         </ConfigValueRow>
@@ -578,7 +610,7 @@ export function ShippingQuoteSection({ saved, disabled, saving, feedback, onSave
         </p>
       ) : (
         <p className="mt-1.5 text-12px leading-4 text-white/62">
-          El resultado se redondea al múltiplo de $10 y después se aplica la bonificación de envío vigente.
+          Se suma una sola vez, se redondea al múltiplo de $10 y después se aplica la bonificación. Con 0% queda desactivado. Envío BEYONIX no lleva recargo.
         </p>
       )}
     </ConfigSection>
@@ -589,16 +621,9 @@ export function ShippingQuoteSection({ saved, disabled, saving, feedback, onSave
 // Envío BEYONIX (entrega local)
 // ─────────────────────────────────────────────────────────────
 
-interface LocalDeliverySectionProps extends Omit<ConfigSectionProps<LocalDeliverySettings>, "onSave"> {
-  /** Versión de `saved`; undefined si el servidor no la informa. */
-  version: string | null | undefined
-  /** Recibe la versión sobre la que se editó: el servidor rechaza el guardado si ya no es la vigente. */
-  onSave: (value: LocalDeliverySettings, version: string | null | undefined) => void
-}
-
-export function LocalDeliverySection({ saved, version, disabled, saving, feedback, onSave }: LocalDeliverySectionProps) {
+/** Precio, mínimo y cobertura. La venta se activa o desactiva aparte: acá se conserva como está. */
+export function LocalDeliverySection({ saved, version, disabled, saving, feedback, onSave }: VersionedSectionProps<LocalDeliverySettings>) {
   const block = useConfigEditing({
-    enabled: saved.enabled,
     customerPrice: String(saved.customerPrice),
     internalCost: String(saved.internalDeliveryCost),
     freeThreshold: String(saved.freeThreshold),
@@ -609,7 +634,7 @@ export function LocalDeliverySection({ saved, version, disabled, saving, feedbac
   const [postalCodeDraft, setPostalCodeDraft] = useState("")
   const [postalCodeError, setPostalCodeError] = useState("")
   const next: LocalDeliverySettings = {
-    enabled: draft.enabled,
+    enabled: saved.enabled,
     customerPrice: parseAmount(draft.customerPrice),
     internalDeliveryCost: parseAmount(draft.internalCost),
     freeThreshold: parseAmount(draft.freeThreshold),
@@ -622,12 +647,11 @@ export function LocalDeliverySection({ saved, version, disabled, saving, feedbac
     : next.freeThreshold <= 0
       ? "El monto de envío gratis debe ser mayor a $0."
       : next.enabled && next.postalCodes.length === 0
-        ? "Agregá al menos un código postal para activar Envío BEYONIX."
+        ? "Con la venta activa tiene que quedar al menos un código postal."
         : normalizeLocalDeliveryReservationDays(next.returnReservationDays) === null
           ? `Los días de reserva por devolución deben ser un número entero de ${LOCAL_DELIVERY_RESERVATION_DAYS_MIN} a ${LOCAL_DELIVERY_RESERVATION_DAYS_MAX}.`
           : ""
   const dirty =
-    next.enabled !== saved.enabled ||
     next.customerPrice !== saved.customerPrice ||
     next.internalDeliveryCost !== saved.internalDeliveryCost ||
     next.freeThreshold !== saved.freeThreshold ||
@@ -654,11 +678,12 @@ export function LocalDeliverySection({ saved, version, disabled, saving, feedbac
     setPostalCodeError("")
     block.cancel()
   }
+  usePendingSource("local-delivery", { label: "Precio y cobertura de Envío BEYONIX", dirty: editing && dirty, discard: cancel, leaveOnly: true })
 
   return (
     <ConfigSection
       icon={<Bike className={iconClassName} />}
-      title={LOCAL_DELIVERY_NAME}
+      title="Precio y cobertura"
       feedback={feedback}
       data-config-block="local-delivery"
       data-config-mode={editing ? "edit" : "read"}
@@ -676,7 +701,6 @@ export function LocalDeliverySection({ saved, version, disabled, saving, feedbac
       }
     >
       <ConfigConflictNotice block={block} labels={{
-        enabled: { label: "Estado", format: (enabled) => (enabled ? "Activado" : "Desactivado") },
         customerPrice: { label: "Costo al cliente", format: amountText },
         internalCost: { label: "Costo interno", format: amountText },
         freeThreshold: { label: "Gratis desde", format: amountText },
@@ -684,31 +708,10 @@ export function LocalDeliverySection({ saved, version, disabled, saving, feedbac
         returnReservationDays: { label: "Días de reserva por devolución" },
       }} />
       <p className="mb-2 text-12px leading-4 text-white/62">
-        Entrega local propia para los códigos postales habilitados. Independiente de la bonificación de Andreani.
+        {LOCAL_DELIVERY_NAME} entrega sólo en los códigos postales habilitados. No usa el recargo ni la bonificación nacional.
       </p>
       <ConfigValueList>
-        <ConfigValueRow label="Estado" editing={editing}>
-          {editing ? (
-            <AdminSelect
-              title="Estado de Envío BEYONIX"
-              value={draft.enabled ? "on" : "off"}
-              centered
-              leadingIcon={<span className="admin-config-dot size-2 rounded-full" data-tone={draft.enabled ? "success" : "neutral"} />}
-              wrapperClassName="w-full sm:w-36"
-              triggerClassName="admin-modifications-status-select !h-8 !min-h-8 !text-sm !font-bold"
-              optionClassName="font-bold hover:!bg-beyonix-blue/25"
-              disabled={inputsDisabled}
-              onChange={(value) => block.setField("enabled", value === "on")}
-            >
-              <option value="on">Activado</option>
-              <option value="off">Desactivado</option>
-            </AdminSelect>
-          ) : (
-            <ConfigChip tone={saved.enabled ? "success" : "neutral"} data-local-delivery-state={saved.enabled ? "active" : "inactive"}>
-              {saved.enabled ? "Activado" : "Desactivado"}
-            </ConfigChip>
-          )}
-        </ConfigValueRow>
+        <ConfigValueRow label="Provincia y localidad" data-local-delivery-territory>Santa Fe · Rosario</ConfigValueRow>
         <ConfigValueRow label="Costo al cliente" editing={editing}>
           {editing ? (
             <MoneyInput

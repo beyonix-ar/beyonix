@@ -10,6 +10,7 @@ import { hasBlockingIssues } from "@/lib/correo-argentino/simulator/validation"
 import { CORREO_SIM_DELIVERY_MODE_LABELS, CORREO_SIM_SERVICE_LABELS } from "@/lib/correo-argentino/simulator/types"
 import { adminJson, errorMessage, formatDate, RequestError, SIM_API } from "./correo-sim-client"
 import { CoverageTable } from "./coverage-table"
+import { sendConfirmingExclusions } from "./exclusion-confirm"
 import { usePendingChanges } from "./pending-changes"
 import { IssueList, KeyValue } from "./sim-ui"
 import type { Navigate, SimPlace } from "./places"
@@ -52,7 +53,7 @@ export function AutoTariff({ onReady, onChanged, onNavigate }: AutoTariffProps) 
     if (!preview) return
     let result: ActivateAutoTariffResponse
     try {
-      result = await adminJson<ActivateAutoTariffResponse>(`${SIM_API}/auto-tariff/activate`, { method: "POST", body: JSON.stringify({ expectedSettingsRowVersion: preview.settingsRowVersion }) })
+      result = await sendConfirmingExclusions<ActivateAutoTariffResponse>(`${SIM_API}/auto-tariff/activate`, "POST", { expectedSettingsRowVersion: preview.settingsRowVersion })
     } catch (cause) {
       // El borrador pudo quedar creado, la configuración pudo cambiar o la
       // respuesta pudo perderse con todo ya confirmado: decide lo que hay ahora.
@@ -119,7 +120,7 @@ export function AutoTariff({ onReady, onChanged, onNavigate }: AutoTariffProps) 
             {existing ? (
               <AdminInfoBlock tone={existing.unchanged ? "info" : "warning"}>
                 {existing.unchanged ? `Ya existe como versión ${existing.versionNumber}, con el mismo contenido: no se crea un duplicado.`
-                  : `La versión ${existing.versionNumber} fue modificada. Una versión nueva vuelve a los valores de abajo y deja la anterior como está.`}
+                  : `La versión ${existing.versionNumber} fue modificada. Una versión nueva vuelve a los valores de abajo, conserva los destinos excluidos y deja la anterior como está.`}
                 {pending ? ` Le faltan ${pending} validaciones independientes: se agregan sin cambiar zonas ni importes${existing.status === "draft" ? "" : ", en un borrador nuevo, porque esa versión no se edita"}.` : ""}
               </AdminInfoBlock>
             ) : null}
@@ -131,7 +132,7 @@ export function AutoTariff({ onReady, onChanged, onNavigate }: AutoTariffProps) 
             </div>
             {table ? <>
               <CoverageTable coverage={table} />
-              <p className="text-sm text-white/70">{table.counts.observed} importes observados{table.counts.inferred > 0 ? ` y ${table.counts.inferred} inferidos por parecido con otro destino de la misma zona` : ""}. Además, {preview.validation.exact} de {preview.validation.total} cotizaciones independientes, hechas después de armarlo, coincidieron con lo que predecía. Las zonas son provisionales: sólo cubren estos códigos postales.</p>
+              <p className="text-sm text-white/70">{table.counts.observed} importes observados{table.counts.inferred > 0 ? ` y ${table.counts.inferred} inferidos por parecido con otro destino de la misma zona` : ""}. Además, {preview.validation.exact} de {preview.validation.total} cotizaciones independientes, hechas después de armarlo, coincidieron con lo que predecía. Las zonas son provisionales: sólo cubren estos códigos postales. Para el resto del país, después usá “Ampliar cobertura nacional” en Cobertura y zonas.</p>
             </> : null}
             {preview.issues.length > 0 ? <IssueList issues={preview.issues} /> : null}
             <details>

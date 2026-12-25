@@ -80,6 +80,8 @@ export interface CorreoArgentinoCheckoutDependencies {
   loadItems?: (request: AndreaniCheckoutQuoteRequest) => Promise<LoadedCheckoutQuoteItem[]>
   quoteRates?: (input: CorreoArgentinoRateRequest, signal: AbortSignal) => Promise<CorreoArgentinoRateResponse>
   getAgencies?: (provinceCode: string, signal?: AbortSignal) => Promise<CorreoArgentinoAgency[]>
+  /** Caché y consultas en curso separadas de las del checkout (simulador de Admin). */
+  scope?: string
   /** Quien cotiza dejó de esperar. Lo compartido con otros sigue hasta que nadie lo necesite. */
   signal?: AbortSignal
   /** Sólo tests: constancia del laboratorio (por defecto, el archivo horneado en la imagen). */
@@ -236,7 +238,7 @@ export async function quoteCorreoArgentinoCheckout(
     // Sin deliveredType la API devuelve domicilio y sucursal en una sola llamada.
     dimensions: singlePackage.dimensions,
   }
-  const key = JSON.stringify({ env: config.environment, customerId: config.customerId, rateRequest, provinceCode })
+  const key = JSON.stringify({ env: config.environment, customerId: config.customerId, rateRequest, provinceCode, scope: dependencies.scope })
   const cached = providerCache.get(key)
   let providerData: RatesAndAgencies
   if (cached && cached.expiresAt > now()) {

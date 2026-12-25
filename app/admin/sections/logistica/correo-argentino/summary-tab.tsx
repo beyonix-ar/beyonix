@@ -1,12 +1,13 @@
 "use client"
 
-import { AlertTriangle, Calculator, FileStack, MapPinned, Scale } from "lucide-react"
+import { AlertTriangle, Calculator, FileStack, History, MapPinned, Power, Receipt, Scale } from "lucide-react"
 
 import { AdminButton, AdminEmptyState, AdminInfoBlock, AdminSection, AdminStatCard } from "@/app/admin/components/admin-controls"
 import { useConfirmDialog } from "@/app/admin/components/confirm-dialog"
 import { formatDeviation } from "@/lib/correo-argentino/simulator/calibration"
 import { adminJson, formatBp, formatDateTime, formatDate, SIM_API } from "./correo-sim-client"
 import { StatusBadge } from "./sim-ui"
+import { CostSummary } from "./cost-summary"
 import { AutoTariff, type AutoTariffProps } from "./auto-tariff"
 
 /**
@@ -41,12 +42,15 @@ export function SummaryTab({ overview, onNavigate, onReady, onChanged }: AutoTar
   return (
     <>
       {confirmDialog}
-      <AdminInfoBlock tone="neutral" data-commercial-status="disabled"><strong className="text-white">Correo Argentino no se vende en la tienda.</strong> Todo lo de esta sección es una simulación para administración.</AdminInfoBlock>
+      <AdminInfoBlock tone="neutral" data-commercial-status="disabled"><span><strong className="text-white">Correo Argentino no se vende en la tienda.</strong> La integración comercial está pendiente: todo lo de esta sección es una simulación para administración.</span></AdminInfoBlock>
 
-      <div className="flex flex-wrap gap-2">
+      <div className="flex flex-wrap gap-2" data-correo-actions>
         <AdminButton variant="primary" icon={<Calculator className="size-4" />} onClick={() => onNavigate("simulador")}>Simular un envío</AdminButton>
         <AdminButton icon={<FileStack className="size-4" />} onClick={() => onNavigate("tarifas")}>Administrar tarifas</AdminButton>
-        <AdminButton variant="ghost" onClick={toggle}>{enabled ? "Desactivar simulador" : "Activar simulador"}</AdminButton>
+        <AdminButton icon={<MapPinned className="size-4" />} onClick={() => onNavigate("zonas")}>Administrar cobertura</AdminButton>
+        <AdminButton icon={<Receipt className="size-4" />} onClick={() => onNavigate("evidencias")}>Registrar costo real</AdminButton>
+        <AdminButton icon={<History className="size-4" />} onClick={() => onNavigate("calibracion")}>Ver historial</AdminButton>
+        <AdminButton variant="ghost" icon={<Power className="size-4" />} onClick={toggle}>{enabled ? "Desactivar simulador" : "Activar simulador"}</AdminButton>
       </div>
 
       <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -65,8 +69,8 @@ export function SummaryTab({ overview, onNavigate, onReady, onChanged }: AutoTar
         />
         <AdminStatCard
           title="Cobertura"
-          value={<TextValue>{active ? `${active.postalCodes.length} ${active.postalCodes.length === 1 ? "destino" : "destinos"}` : "—"}</TextValue>}
-          helper={active ? `${active.zones} zonas · ${active.rates} tarifas` : "Sin tarifario vigente"}
+          value={<TextValue>{!active ? "—" : active.coverage?.national ? `${active.coverage.provinces} de 24 provincias` : `${active.postalCodes.length} ${active.postalCodes.length === 1 ? "destino" : "destinos"}`}</TextValue>}
+          helper={!active ? "Sin tarifario vigente" : active.coverage?.national ? `${active.zones} zonas · a domicilio · ${active.coverage.verifiedDestinations} destinos verificados; el resto, por regla provincial` : `${active.zones} zonas · a domicilio`}
           icon={<MapPinned className="size-4" />}
         />
         <AdminStatCard
@@ -85,8 +89,17 @@ export function SummaryTab({ overview, onNavigate, onReady, onChanged }: AutoTar
         </ul>
       ) : null}
 
+      {active && !active.coverage?.national ? <p className="text-sm text-white/75">El tarifario vigente sólo cotiza esos destinos. <button type="button" className="cursor-pointer font-bold text-beyonix-cyan hover:text-white" onClick={() => onNavigate("zonas")}>Ampliar cobertura nacional</button></p> : null}
+
+      {active && overview.costs ? <CostSummary costs={overview.costs} coverage={active.coverage} /> : null}
+
       <AdminSection title="Generar tarifario" compact description="PAQ.AR Clásico a domicilio desde Rosario 17, con cotizaciones reales de MiCorreo. Lo revisás antes de guardar o activar."
         actions={<AutoTariff overview={overview} onReady={onReady} onChanged={onChanged} onNavigate={onNavigate} />} />
+
+      <p className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-white/65" data-correo-advanced>
+        Ajustes avanzados:
+        {([["embalaje", "Embalaje y divisor"], ["motor", "Motor de armado y cajas"], ["integracion", "Tarifa vigente e integración"]] as const).map(([place, label]) => <button key={place} type="button" className="cursor-pointer font-bold text-beyonix-cyan hover:underline" onClick={() => onNavigate(place)}>{label}</button>)}
+      </p>
 
       <details className="rounded-2xl border border-white/10 bg-white/3 p-4" data-summary-versions>
         <summary className="text-sm font-black text-white hover:text-beyonix-cyan">Versiones y simulaciones guardadas</summary>

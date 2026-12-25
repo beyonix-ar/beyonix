@@ -394,7 +394,7 @@ export function ConfigEditActions({
   return (
     <div className="flex flex-wrap items-center gap-2" data-config-editing>
       <span className="admin-config-dirty text-11px font-bold" data-dirty={dirty ? "true" : "false"}>
-        {saving ? "Guardando…" : dirty ? "Cambios sin guardar" : "Sin cambios"}
+        {saving ? "Guardando…" : dirty ? "Cambios pendientes" : "Sin cambios"}
       </span>
       <AdminSecondaryButton type="button" size="sm" onClick={onCancel} disabled={saving} data-config-cancel>
         Cancelar

@@ -10,7 +10,7 @@ import {
 } from "./carriers.ts"
 
 /**
- * Configuración "Transportistas" (Admin → Configuración). Vive en su propia
+ * Configuración comercial de transportistas (Admin → Logística → Transportistas). Vive en su propia
  * clave de `site_settings`, fuera de `SiteSettings` (que se publica en
  * /api/store/settings): qué transportista opera es un dato interno.
  *

@@ -61,7 +61,13 @@ export interface PendingSource {
    * Moverse dentro del alcance no pide confirmación; salir de él, sí.
    */
   scope?: readonly string[]
-  save: () => Promise<boolean>
+  /**
+   * Bloques que siguen montados aunque se cambie de sección: sólo se pregunta
+   * al abandonar la página.
+   */
+  leaveOnly?: boolean
+  /** Sin `save`, el cambio se confirma en su propio bloque: el diálogo sólo permite volver o descartar. */
+  save?: () => Promise<boolean>
   discard: () => void
 }
 
@@ -84,11 +90,11 @@ export function usePendingChanges() {
 /** Registra una fuente editable mientras el componente está montado. */
 export function usePendingSource(id: string, source: PendingSource) {
   const { register, unregister } = usePendingChanges()
-  const { label, dirty, save, discard, scope } = source
+  const { label, dirty, save, discard, scope, leaveOnly } = source
   const scopeKey = scope?.join("|") ?? ""
   useEffect(() => {
-    register(id, { label, dirty, save, discard, scope: scopeKey ? scopeKey.split("|") : undefined })
-  }, [id, label, dirty, save, discard, scopeKey, register])
+    register(id, { label, dirty, save, discard, leaveOnly, scope: scopeKey ? scopeKey.split("|") : undefined })
+  }, [id, label, dirty, save, discard, scopeKey, leaveOnly, register])
   useEffect(() => () => unregister(id), [id, unregister])
 }
 
@@ -110,18 +116,21 @@ export function PendingChangesProvider({ children }: { children: ReactNode }) {
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState("")
   const [pendingTarget, setPendingTarget] = useState<string | undefined>(undefined)
+  const [leaving, setLeaving] = useState(false)
+  const [savable, setSavable] = useState(true)
   // Recorrido del historial autorizado (tras Guardar o Descartar): no se vuelve a interceptar.
   const allowTraversal = useRef(false)
 
-  const dirtySources = useCallback((target?: string) => [...sources.current.values()]
-    .filter((source) => source.dirty && !(target && source.scope?.includes(target))), [])
-  const hasPendingChanges = useCallback(() => dirtySources().length > 0, [dirtySources])
+  /** leave: se abandona la página, no sólo la sección. */
+  const dirtySources = useCallback((target?: string, leave = false) => [...sources.current.values()]
+    .filter((source) => source.dirty && (leave || !source.leaveOnly) && !(target && source.scope?.includes(target))), [])
+  const hasPendingChanges = useCallback(() => dirtySources(undefined, true).length > 0, [dirtySources])
 
   const register = useCallback((id: string, source: PendingSource) => { sources.current.set(id, source) }, [])
   const unregister = useCallback((id: string) => { sources.current.delete(id) }, [])
 
-  const guard = useCallback((action: () => void, target?: string) => {
-    const dirty = dirtySources(target)
+  const ask = useCallback((action: () => void, target: string | undefined, leave: boolean) => {
+    const dirty = dirtySources(target, leave)
     if (dirty.length === 0) {
       action()
       return
@@ -130,8 +139,12 @@ export function PendingChangesProvider({ children }: { children: ReactNode }) {
     setDirtyLabels(dirty.map((source) => source.label))
     // Una sola confirmación a la vez: una acción nueva reemplaza a la anterior.
     setPendingTarget(target)
+    setLeaving(leave)
+    setSavable(dirty.every((source) => source.save))
     setPendingAction(() => action)
   }, [dirtySources])
+  const guard = useCallback((action: () => void, target?: string) => ask(action, target, false), [ask])
+  const guardLeaving = useCallback((action: () => void) => ask(action, undefined, true), [ask])
 
   const close = () => {
     setPendingAction(null)
@@ -143,8 +156,8 @@ export function PendingChangesProvider({ children }: { children: ReactNode }) {
     setSaving(true)
     setSaveError("")
     try {
-      for (const source of dirtySources(pendingTarget)) {
-        const ok = await source.save()
+      for (const source of dirtySources(pendingTarget, leaving)) {
+        const ok = await source.save?.()
         if (!ok) {
           setSaveError(`No se pudo guardar “${source.label}”. Tus cambios siguen acá: revisá el mensaje de la sección y reintentá.`)
           return
@@ -160,7 +173,7 @@ export function PendingChangesProvider({ children }: { children: ReactNode }) {
 
   const discardAndContinue = () => {
     if (!pendingAction) return
-    for (const source of dirtySources(pendingTarget)) source.discard()
+    for (const source of dirtySources(pendingTarget, leaving)) source.discard()
     const action = pendingAction
     setPendingAction(null)
     action()
@@ -173,11 +186,11 @@ export function PendingChangesProvider({ children }: { children: ReactNode }) {
       if (!href || !hasPendingChanges()) return
       event.preventDefault()
       event.stopPropagation()
-      guard(() => router.push(href))
+      guardLeaving(() => router.push(href))
     }
     document.addEventListener("click", onClick, true)
     return () => document.removeEventListener("click", onClick, true)
-  }, [guard, hasPendingChanges, router])
+  }, [guardLeaving, hasPendingChanges, router])
 
   // Atrás/Adelante: ver la explicación al inicio del archivo.
   useEffect(() => {
@@ -197,7 +210,7 @@ export function PendingChangesProvider({ children }: { children: ReactNode }) {
       if (allowTraversal.current || !isTraverse(event) || !event.cancelable || !hasPendingChanges() || !navigation) return
       event.preventDefault()
       const key = event.destination.key
-      guard(() => traverseAuthorized(() => {
+      guardLeaving(() => traverseAuthorized(() => {
         const result = navigation.traverseTo(key)
         // Si el recorrido no se concreta (entrada inexistente o cancelado por el navegador), se vuelve a proteger.
         result.finished?.catch(() => { allowTraversal.current = false })
@@ -213,7 +226,7 @@ export function PendingChangesProvider({ children }: { children: ReactNode }) {
       navigation?.removeEventListener("navigate", onNavigate)
       window.removeEventListener("popstate", onPopState)
     }
-  }, [guard, hasPendingChanges])
+  }, [guardLeaving, hasPendingChanges])
 
   // Recarga o cierre: el navegador muestra su propio aviso (no admite diálogos propios).
   useEffect(() => {
@@ -241,13 +254,14 @@ export function PendingChangesProvider({ children }: { children: ReactNode }) {
           <div className="flex flex-wrap justify-end gap-2">
             <AdminButton variant="ghost" disabled={saving} onClick={close}>Cancelar</AdminButton>
             <AdminButton disabled={saving} onClick={discardAndContinue}>Descartar cambios</AdminButton>
-            <AdminButton variant="primary" disabled={saving} onClick={() => void saveAndContinue()}>{saving ? "Guardando…" : "Guardar y continuar"}</AdminButton>
+            {savable ? <AdminButton variant="primary" disabled={saving} onClick={() => void saveAndContinue()}>{saving ? "Guardando…" : "Guardar y continuar"}</AdminButton> : null}
           </div>
         }
       >
         <div className="space-y-3 text-sm text-white/80">
           <p>Secciones con cambios pendientes:</p>
           <ul className="list-disc space-y-1 pl-5">{dirtyLabels.map((label) => <li key={label}>{label}</li>)}</ul>
+          {savable ? null : <p>Para guardarlos, cancelá y usá el botón Guardar de cada bloque.</p>}
           {saveError ? <p role="alert" className="flex items-start gap-2 font-bold text-red-200"><AlertTriangle className="mt-0.5 size-4 shrink-0" aria-hidden />{saveError}</p> : null}
         </div>
       </AdminModal>

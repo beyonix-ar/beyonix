@@ -1,10 +1,10 @@
-import type { Metadata } from "next"
+import { redirect } from "next/navigation"
 
-import { AdminCorreoSimulator } from "@/app/admin/sections/logistica/correo-argentino/admin-correo-simulator"
 import { parsePlace } from "@/app/admin/sections/logistica/correo-argentino/places"
+import { panelHref } from "@/lib/shipping/multicarrier/panel-places"
 
-export const metadata: Metadata = { title: "Correo Argentino · Simulador" }
-
+/** Dirección anterior del simulador: abre la misma herramienta dentro de Transportistas. */
 export default async function AdminCorreoArgentinoSimulatorPage({ searchParams }: { searchParams: Promise<{ seccion?: string | string[] }> }) {
-  return <AdminCorreoSimulator initialPlace={parsePlace((await searchParams).seccion)} />
+  const place = parsePlace((await searchParams).seccion)
+  redirect(panelHref({ view: "correo", tool: place === "resumen" ? undefined : place }))
 }

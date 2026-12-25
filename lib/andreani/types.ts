@@ -14,7 +14,7 @@ export const ANDREANI_PROVIDER_DISABLED_MESSAGE =
 
 /** Suspensión operativa ("andreani_operations"): mensaje para Admin y Despachos. */
 export const ANDREANI_OPERATIONS_SUSPENDED_MESSAGE =
-  "La creación de envíos Andreani está suspendida. Se reactiva en Configuración → Andreani."
+  "La creación de envíos Andreani está suspendida. Se reactiva en Logística → Transportistas → Andreani."
 
 export type AndreaniErrorCode =
   | "CONFIGURATION_ERROR"
